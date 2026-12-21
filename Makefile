@@ -9,7 +9,7 @@ LDLIBS += -lmd4c -lmd4c-html -lunistring -ljson-c -lcurl -framework CoreFoundati
 PREFIX ?= $(HOME)/.local
 CORE = build/text.o build/document.o build/file.o build/markdown.o build/insert.o build/blocks.o \
        build/view.o build/editor.o build/lists.o build/dictionary.o build/export.o build/export_mac.o \
-       build/terminal.o build/mouse.o build/omlx.o build/question.o build/question_view.o
+       build/terminal.o build/mouse.o build/http.o build/lookup.o build/omlx.o build/question.o build/question_view.o
 
 .PHONY: all test test-omlx test-export test-dictionary bench clean install
 all: gmded

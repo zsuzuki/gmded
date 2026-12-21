@@ -177,6 +177,13 @@ class Integration(unittest.TestCase):
 
     def test_help_and_idle(self):
         s = self.session()
+        self.assertIn(b"C-x C-h", s.initial)
+        self.assertIn(b"C-h / ?", s.step(b"\x18"))
+        self.assertIn("カーソル行".encode(), s.step(b"\x08"))
+        self.assertIn(b"\x1b[?25l", s.step(b"\x18"))
+        self.assertIn(b"\x1b[?25h", s.step(b"\x08"))
+        self.assertIn("カーソル行".encode(), s.step(b"\x18?"))
+        self.assertIn(b"\x1b[?25h", s.step(b"\x18?"))
         self.assertIn("カーソル行".encode(), s.step(b"\x1bOP"))
         self.assertIn(b"\x1b[?25h", s.step(b"\x07"))
         self.assertFalse(select.select([s.master], [], [], .15)[0])
@@ -189,7 +196,8 @@ class Integration(unittest.TestCase):
         s = self.session(self.path)
         frame = s.step(b"\x06" * 4 + b"\x18d")
         self.assertIn("散歩".encode(), frame)
-        self.assertIn("辞書".encode(), frame)
+        self.assertIn("[macOS辞書]".encode(), frame)
+        self.assertIn("← 1/3 →".encode(), frame)
         self.assertIn(b"C-g", frame)
         self.assertNotIn("該当する項目".encode(), frame)
         self.assertIn(b"\x1b[?25l", frame)
@@ -202,6 +210,18 @@ class Integration(unittest.TestCase):
         s.step(SAVE)
         s.finish()
         self.assertEqual(self.path.read_text(), original + "San Francisco")
+
+    def test_meta_at_selects_japanese_word(self):
+        original = "👩‍💻私は東京に住む。\n"
+        self.path.write_text(original)
+        s = self.session(self.path)
+        frame = s.step(b"\x06" * 4 + b"\x1b@")
+        self.assertIn("東京".encode(), frame)
+        self.assertIn(b"C-x i", frame)
+        s.step(b"\x1bw\x1b>\x19")
+        s.step(SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_text(), original + "東京")
 
     def test_mouse_selection_and_scroll(self):
         self.path.write_text("abc\n## **海の音**\n" + "\n".join(f"row {n}" for n in range(40)))

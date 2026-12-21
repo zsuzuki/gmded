@@ -24,6 +24,7 @@ class Editor {
         View::Hit anchor;
     } mouse;
     void mouseKey(const Key&);
+    void selectWord(View::Hit hit);
     void cut(Pos a, Pos b, bool append = false);
     void cancel();
     void prefix(int code);

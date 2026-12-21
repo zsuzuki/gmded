@@ -182,8 +182,14 @@ string View::footer(const Document& d, const UI& ui) {
         cx = start + point - first->column;
         cy = rows - 1;
     } else if (ui.dictionary) {
-        string hint = " C-g 閉じる";
-        if (ui.dictionary->maxOffset()) hint += "   C-n / C-p スクロール   C-v / M-v ページ";
+        const auto& entry = ui.dictionary->current();
+        string hint;
+        if (std::max(cy, rows - 2 - cy) < 2) hint = string(entry.source) + "  ←→ C-g";
+        else if (cols < 27) hint = " ←→ C-g  Wiki(外部)";
+        else hint = " C-g 閉じる   ←→ 切替";
+        if (entry.state == Definition::Failed) hint = " C-r 再試行  ←→ 切替  C-g 閉じる";
+        if (entry.state == Definition::Loading) hint += "   通信中";
+        if (entry.maxOffset()) hint += "   C-n / C-p スクロール   C-v / M-v ページ";
         bar.add(clip(hint, cols), Teal | Bold);
     } else if (ui.exporting.active) {
         string hint = rows <= 3 ? string(ui.exporting.item().name) + " " + ui.exporting.label()
@@ -195,7 +201,7 @@ string View::footer(const Document& d, const UI& ui) {
             bar.add(clip(menu.items()[menu.selected()] + "  Enter 確定  C-g 中止", cols), Teal | Bold);
         } else bar.add(clip(" " + string(ui.insert.controls()), cols), Teal);
     } else if (ui.help) {
-        bar.add(clip(" ↑ ↓ スクロール     F1 / C-g 閉じる", cols), Teal | Bold);
+        bar.add(clip(" C-g 閉じる   ↑ ↓ / C-p C-n スクロール", cols), Teal | Bold);
     } else if (!ui.message.empty()) {
         bar.add(clip(" " + ui.message, cols), Gold);
     } else {
@@ -212,15 +218,17 @@ string View::footer(const Document& d, const UI& ui) {
         int room = std::max(1, available - (available >= 33 ? 20 : 0));
         if (width(file) > room) file = clip(file, room - 1) + "…";
         bar.add(file, Bright | Bold);
+        int gap = cols - width(bar.text) - width(pos);
         string hints;
         if (ui.exporting.job) hints = "書き出し中  C-g 中止";
         else if (ui.question) hints = ui.question->running() ? "oMLX 通信中   C-x q" : "C-x q 質問画面";
         else if (d.mark) hints = *d.mark == d.cursor ? "マーク設定中" : "C-x i 編集・質問   C-x d 辞書";
         else if (auto suggestion = InsertMenu::suggestion(d); !suggestion.empty()) hints = suggestion;
-        else if (available - width(file) >= 39) hints = "C-x C-s 保存   C-x C-c 終了   F1 ヘルプ";
-        else if (available - width(file) >= 24) hints = "C-x C-s 保存   F1 ヘルプ";
-        else if (available - width(file) >= 12) hints = "F1 ヘルプ";
-        int gap = cols - width(bar.text) - width(pos);
+        else if (gap >= 49) hints = "C-x C-s 保存  C-x C-c 終了  C-x C-h / F1 ヘルプ";
+        else if (gap >= 44) hints = "C-x C-s 保存  C-x C-c 終了  C-x C-h ヘルプ";
+        else if (gap >= 30) hints = "C-x C-s 保存  C-x C-h ヘルプ";
+        else if (gap >= 16) hints = "C-x C-h ヘルプ";
+        else if (gap >= 14) hints = "C-x ? ヘルプ";
         if (!hints.empty() && width(hints) + 2 <= gap) {
             bar.add(string((gap - width(hints)) / 2, ' '));
             bar.add(hints, Muted);
@@ -252,24 +260,26 @@ void View::overlay(string& row, int x, int w, const Rich& text) const {
     row += "\033[" + to_string(x + 1) + "G" + paint(text, layout, w, 0).front();
 }
 
-void View::dictionaryPopup(std::vector<string>& screen, Definition& entry) const {
+void View::dictionaryPopup(std::vector<string>& screen, DictionaryLookup& lookup) const {
+    auto& entry = lookup.current();
     const int w = std::min(cols, 68);
     const int pad = w >= 10 ? 2 : 0;
     const int span = w - 2 * pad;
     if (entry.wrap != span) {
         entry.wrap = span;
-        entry.lines = wrapLines(entry.text.empty() ? SV("辞書に該当する項目がありません") : SV(entry.text), span);
+        entry.lines = wrapLines(entry.text.empty() ? SV("辞書に該当する項目がありません") : SV(entry.text), span, true);
     }
     const int total = static_cast<int>(entry.lines.size());
-    const int desired = 1 + std::min(total, 10);
+    const int headers = 2;
+    const int desired = headers + std::min(total, 10);
     const int below = rows - 2 - cy;
     const bool above = below < desired && cy > below;
     const int height = std::clamp(above ? cy : below, 1, desired);
     const int x = std::clamp(cx - pad, 0, cols - w);
     int y = above ? cy - height : std::min(cy + 1, rows - 2);
-    entry.pageSize = std::max(1, height - 1);
+    entry.pageSize = std::max(1, height - headers);
     entry.offset = std::min(entry.offset, entry.maxOffset());
-    if (height > 1) {
+    if (height > headers) {
         Rich title;
         title.background = Selected;
         title.add(string(pad, ' '));
@@ -277,19 +287,44 @@ void View::dictionaryPopup(std::vector<string>& screen, Definition& entry) const
         string counter;
         if (entry.maxOffset() && span >= 24)
             counter = to_string(entry.offset + 1) + "–" + to_string(entry.offset + entry.pageSize) + "/" + to_string(total);
-        int space = w - pad - width(title.text) - width(counter);
-        title.add(clip(entry.term, space - 1), Bright | Bold);
+        const int available = w - pad - width(title.text);
+        if (width(counter) + 4 > available) counter.clear();
+        const int space = available - (counter.empty() ? 0 : width(counter) + 1);
+        title.add(clip(lookup.term, space), Bright | Bold);
         if (!counter.empty()) {
             title.add(string(w - pad - width(title.text) - width(counter), ' '));
             title.add(counter, Muted);
         }
         overlay(screen[y++], x, w, title);
     }
+    if (height > 1) {
+        Rich source;
+        source.background = Panel;
+        source.add(string(pad, ' '));
+        if (span >= 47)
+            source.add("← " + to_string(lookup.selected + 1) + "/" + to_string(lookup.entries.size()) + " →  ", Teal | Bold);
+        if (span >= 23) {
+            const bool compact = span < 38;
+            constexpr SV shortNames[] = {"macOS", "Wiki(外部)", "oMLX"};
+            for (size_t i = 0; i < lookup.entries.size(); ++i) {
+                bool active = lookup.selected == i;
+                string name(compact ? shortNames[i] : lookup.entries[i].source);
+                if (!compact && i == DictionaryLookup::Wikipedia) name += "(外部)";
+                if (i) source.add(compact ? " " : "  ");
+                if (active) source.add("[" + name + "]", Teal | Bold);
+                else source.add(compact ? name : " " + name + " ", Muted);
+            }
+        } else {
+            source.add(clip(entry.source, w - pad - width(source.text)), Teal | Bold);
+        }
+        overlay(screen[y++], x, w, source);
+    }
     for (int i = 0; i < entry.pageSize; ++i) {
         Rich row;
         row.background = Status;
         row.add(string(pad, ' '));
-        row.add(clip(entry.lines[entry.offset + i], span), entry.text.empty() ? Gold : Bright);
+        row.add(clip(entry.lines[entry.offset + i], span),
+                entry.text.empty() || entry.state == Definition::Failed ? Gold : Bright);
         overlay(screen[y++], x, w, row);
     }
 }
@@ -317,16 +352,18 @@ void View::popup(std::vector<string>& screen, SV heading, const std::vector<stri
 static constexpr std::pair<SV, SV> entries[] = {
         {"gmded", "カーソル行を原文で編集。移動すると整形表示に戻ります。"},
         {"C- / M-", "Control / Option（Alt 設定時）または Esc の後に次のキー"},
+        {"C-x C-h / C-x ? / F1", "ヘルプの開閉。Control を押したまま x、h"},
         {"C-x C-s / C-x C-w", "保存 / 別名で新規保存"},
         {"C-x e", "HTML / DOCX / PDF / Marp（PDF・PPTX）。← → で言語を変更"},
-        {"C-x d", "選択範囲かカーソル位置の単語を辞書で調べる。C-g で閉じる"},
+        {"C-x d", "← → で macOS辞書 / Wikipedia（外部）/ oMLX を切替。C-g で閉じる"},
         {"C-x C-c / C-g", "終了 / 操作をキャンセル"},
         {"C-x i", "表・コードの操作 / 選択範囲か現在行を引用して oMLX に質問"},
         {"回答画面で C-x i", "引用の下に回答を挿入 / 引用部分を回答で置き換え"},
         {"C-x I (Shift+i)", "本文の次の行に表・コードブロックを挿入"},
         {"C-x q", "質問画面と本文を切り替え。C-g で質問を閉じる"},
         {"クリック / ドラッグ", "カーソル移動 / 範囲選択。ホイールでスクロール"},
-        {"ダブル / トリプル", "単語 / 原文1行を選択。Shift + ドラッグは Ghostty の選択"},
+        {"M-@ / ダブルクリック", "カーソル位置の単語を選択。日本語も macOS の単語判定を使用"},
+        {"トリプルクリック", "原文1行を選択。Shift + ドラッグは Ghostty の選択"},
         {"Enter / C-j", "リストを継続（空の項目で終了） / 通常の改行"},
         {"Tab / Shift-Tab", "箇条書きのインデントを増減（複数行の選択にも対応）"},
         {"番号付きリスト", "項目の追加・削除や階層の変更で、後続の番号を自動調整"},

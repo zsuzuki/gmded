@@ -3,17 +3,8 @@
 #import <CoreServices/CoreServices.h>
 #import <Foundation/Foundation.h>
 #import <NaturalLanguage/NaturalLanguage.h>
-#include <algorithm>
 
 namespace gmd {
-int Definition::maxOffset() const {
-    return std::max(0, static_cast<int>(lines.size()) - pageSize);
-}
-
-void Definition::scroll(int delta) {
-    offset = std::clamp(offset + delta, 0, maxOffset());
-}
-
 namespace {
 NSString* utf8(SV text) {
     return [[NSString alloc] initWithBytes:text.data() length:text.size() encoding:NSUTF8StringEncoding];
@@ -41,25 +32,27 @@ NSString* wordAtPoint(const Document& doc, Pos& a, Pos& b) {
     b.byte = a.byte + [term lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     return term;
 }
+
+std::string definitionText(NSString* term) {
+    NSString* text = CFBridgingRelease(DCSCopyTextDefinition(nullptr, (__bridge CFStringRef)term,
+                                                             CFRangeMake(0, term.length)));
+    text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return text.length ? text.UTF8String : "";
+}
 }
 
-std::unique_ptr<Definition> lookupDictionary(const Document& doc) {
+std::unique_ptr<DictionaryLookup> lookupDictionary(const Document& doc) {
     @autoreleasepool {
         auto [a, b] = doc.region();
         NSString* term = a == b ? wordAtPoint(doc, a, b) : utf8(doc.slice(a, b));
         term = [term stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (!term.length) return {};
         term = term.precomposedStringWithCanonicalMapping;
-        auto entry = std::make_unique<Definition>();
-        entry->range = {a, b};
-        entry->term = term.UTF8String;
-        NSString* text = CFBridgingRelease(DCSCopyTextDefinition(nullptr, (__bridge CFStringRef)term,
-                                                                 CFRangeMake(0, term.length)));
-        if (text.length) {
-            text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            entry->text = text.UTF8String;
-        }
-        return entry;
+        auto lookup = std::make_unique<DictionaryLookup>();
+        lookup->range = {a, b};
+        lookup->term = term.UTF8String;
+        lookup->current().show(definitionText(term));
+        return lookup;
     }
 }
 }

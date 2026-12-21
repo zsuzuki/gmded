@@ -28,6 +28,8 @@ public:
     std::vector<std::string> quoteRows;
 
     Question(const Document& doc, Pos start, Pos end);
+    // A standalone lookup submits its fixed prompt once the models arrive.
+    Question(SV term, SV context);
     ~Question();
     bool running() const { return stage == Stage::Models || stage == Stage::Streaming; }
     bool composing() const { return stage == Stage::Models || stage == Stage::Compose; }

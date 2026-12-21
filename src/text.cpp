@@ -101,19 +101,35 @@ int width(SV s) {
     return l.stops.back().column;
 }
 
-std::vector<std::string> wrapLines(SV text, int cells) {
+std::vector<std::string> wrapLines(SV text, int cells, bool keepWords) {
     std::vector<std::string> rows;
     Layout layout;
+    auto latin = [](unsigned char c) { return c > ' ' && c < 127; };
     for (;;) {
         size_t newline = text.find_first_of("\r\n");
         auto line = text.substr(0, newline);
-        layout.reset(line, cells);
+        layout.reset(line, INT_MAX);
         size_t start = 0;
+        int used = 0;
         for (const auto& st : layout.stops) {
-            if (!st.x && st.byte && st.cells) {
-                rows.emplace_back(line.substr(start, st.byte - start));
-                start = st.byte;
+            if (!st.cells) break;
+            // Keep short English words together. Long runs and Japanese text
+            // can still wrap at any grapheme boundary.
+            int need = st.cells;
+            if (keepWords && used && latin(line[st.byte]) && !latin(line[st.byte - 1])) {
+                size_t end = st.byte + 1;
+                while (end < line.size() && latin(line[end])) ++end;
+                if (end - st.byte <= static_cast<size_t>(cells)) need = static_cast<int>(end - st.byte);
             }
+            if (used && used + need > cells) {
+                auto part = line.substr(start, st.byte - start);
+                if (keepWords && part.ends_with(' ')) part.remove_suffix(1);
+                rows.emplace_back(part);
+                start = st.byte;
+                used = 0;
+                if (keepWords && line[start] == ' ') { ++start; continue; }
+            }
+            used += st.cells;
         }
         rows.emplace_back(line.substr(start));
         if (newline == SV::npos) return rows;

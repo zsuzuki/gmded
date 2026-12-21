@@ -193,7 +193,7 @@ void Terminal::suspend() {
 
 Terminal::Event Terminal::wait(bool requesting) {
     struct kevent e;
-    // Poll only while streaming an answer or waiting for a browser export.
+    // Poll only during network requests and browser exports.
     const timespec interval{0, 30000000};
     int count;
     do {

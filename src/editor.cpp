@@ -47,7 +47,7 @@ void Editor::cancel() {
     ui.prompt.clear();
     ui.message.clear();
     ui.match.reset();
-    doc.mark.reset();
+    if (!ui.help) doc.mark.reset();
     ui.help = false;
     quitAfterSave = false;
 }
@@ -134,8 +134,8 @@ void Editor::prefix(int code) {
         if (ui.question) ui.question->visible = true;
         else ui.message = "本文で C-x i を押すと選択範囲か現在行を引用して質問できます";
         break;
-    case '?': ui.help = true; ui.helpOffset = 0; break;
-    default: ui.message = "未定義のキーです。F1 でヘルプ"; break;
+    case ctrl('h'): case '?': ui.help = true; ui.helpOffset = 0; break;
+    default: ui.message = "未定義のキーです。C-x C-h または F1 でヘルプ"; break;
     }
 }
 
@@ -240,8 +240,16 @@ void Editor::key(const Key& k) {
     if (c == ctrl('g')) { cancel(); return; }
     if (c == ctrl('z')) { suspend = true; return; }
     if (ui.dictionary) {
-        auto& entry = *ui.dictionary;
+        auto& entry = ui.dictionary->current();
         switch (c) {
+        case Left: case ctrl('b'): ui.dictionary->cycle(-1); break;
+        case Right: case ctrl('f'): ui.dictionary->cycle(1); break;
+        case ctrl('r'):
+            if (entry.state == Definition::Failed) {
+                entry.offset = 0;
+                entry.state = Definition::Idle;
+            }
+            break;
         case Down: case ctrl('n'): entry.scroll(1); break;
         case Up: case ctrl('p'): entry.scroll(-1); break;
         case PageDown: case ctrl('v'): entry.scroll(entry.pageSize); break;
@@ -266,7 +274,10 @@ void Editor::key(const Key& k) {
         return;
     }
     if (ui.help) {
-        if (c == Down || c == ctrl('n')) ++ui.helpOffset;
+        // Consume the entire closing chord here, including the Backspace byte in C-x C-h.
+        if (mode == Mode::Prefix) cancel();
+        else if (c == ctrl('x')) mode = Mode::Prefix;
+        else if (c == Down || c == ctrl('n')) ++ui.helpOffset;
         else if (c == Up || c == ctrl('p')) --ui.helpOffset;
         else cancel();
         ui.helpOffset = std::clamp(ui.helpOffset, 0, view.maxHelpOffset());
@@ -290,7 +301,7 @@ void Editor::key(const Key& k) {
     case Help: ui.help = true; ui.helpOffset = 0; break;
     case ctrl('x'):
         mode = Mode::Prefix;
-        ui.message = "C-x  i 編集・質問  d 辞書  e 書き出し  I 挿入  q 質問  C-s 保存  C-w 別名保存  C-c 終了  ? ヘルプ";
+        ui.message = "C-x  i 編集・質問  d 辞書  C-h / ? ヘルプ  e 書き出し  I 挿入  q 質問  C-s 保存  C-w 別名保存  C-c 終了";
         break;
     case ctrl('a'): case Home: p = start; break;
     case ctrl('e'): case End: p = end; break;
@@ -298,6 +309,10 @@ void Editor::key(const Key& k) {
     case ctrl('f'): case Right: p = doc.step(p, 1); break;
     case meta('b'): p = doc.word(p, -1); break;
     case meta('f'): p = doc.word(p, 1); break;
+    case meta('@'):
+        if (p < end) selectWord({p, doc.step(p, 1)});
+        else if (p > start) selectWord({doc.step(p, -1), p});
+        break;
     case meta('<'): p = {}; break;
     case meta('>'): p = doc.end(); break;
     case ctrl('p'): case Up: case ctrl('n'): case Down:

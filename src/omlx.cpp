@@ -1,35 +1,21 @@
 #include "question.hpp"
+#include "http.hpp"
+#include "json.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
-#include <curl/curl.h>
 #include <fstream>
-#include <json-c/json.h>
 #include <stdexcept>
 
 namespace gmd {
 using std::string;
 namespace {
-using Json = std::unique_ptr<json_object, decltype(&json_object_put)>;
+using json::Json;
+using json::field;
+using json::str;
 using Error = std::runtime_error;
 Json object() { return {json_object_new_object(), json_object_put}; }
-Json parse(SV data) {
-    Json result(json_tokener_parse(string(data).c_str()), json_object_put);
-    if (!result || !json_object_is_type(result.get(), json_type_object))
-        throw Error("oMLX の応答を読み取れません");
-    return result;
-}
-json_object* field(json_object* o, const char* name) {
-    json_object* value = nullptr;
-    if (o) json_object_object_get_ex(o, name, &value);
-    return value;
-}
-string str(json_object* o, const char* name) {
-    auto* v = field(o, name);
-    if (!v || !json_object_is_type(v, json_type_string)) return {};
-    return {json_object_get_string(v), static_cast<size_t>(json_object_get_string_len(v))};
-}
 bool flag(json_object* o, const char* name) {
     auto* v = field(o, name);
     return v && json_object_get_boolean(v);
@@ -62,8 +48,8 @@ struct Config {
     }
 };
 
-std::vector<string> loadedModels(SV response) {
-    auto root = parse(response);
+std::vector<string> loadedModels(const string& response) {
+    auto root = json::parse(response, "oMLX");
     auto* list = field(root.get(), "models");
     if (!list || !json_object_is_type(list, json_type_array))
         throw Error("oMLX のモデル一覧を読み取れません");
@@ -123,63 +109,27 @@ string httpError(long status) {
 }
 }
 
-// Driven by the terminal loop only while an HTTP request is active. Removing
-// the easy handle cancels even when the server hasn't sent its first token.
 struct Question::Transfer {
-    std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)> multi{curl_multi_init(), curl_multi_cleanup};
-    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> easy{curl_easy_init(), curl_easy_cleanup};
-    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers{nullptr, curl_slist_free_all};
-    string request, incoming;
-    size_t received = 0;
+    HttpRequest http{"oMLX", 16 * 1024 * 1024};
     bool truncated = false, finished = false;
-    static size_t receive(char* p, size_t size, size_t n, void* data) noexcept {
-        auto& t = *static_cast<Transfer*>(data);
-        size_t len = size * n;
-        t.received += len;
-        if (t.received > 16 * 1024 * 1024) return 0;
-        try { t.incoming.append(p, len); } catch (...) { return 0; }
-        return len;
-    }
 
     explicit Transfer(const Question& q) {
-        if (!multi || !easy) throw Error("HTTP 通信を初期化できません");
         Config cfg;
         bool models = q.stage == Stage::Models;
         string url = "http://127.0.0.1:" + std::to_string(cfg.port) +
                      (models ? "/v1/models/status" : "/v1/chat/completions");
-        auto header = [&](const string& value) {
-            auto* list = curl_slist_append(headers.get(), value.c_str());
-            if (!list) throw Error("HTTP ヘッダーを設定できません");
-            headers.release();
-            headers.reset(list);
-        };
-        auto* h = easy.get();
-        curl_easy_setopt(h, CURLOPT_URL, url.c_str());
-        curl_easy_setopt(h, CURLOPT_PROXY, "");
-        curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 0L);
-        curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
-        curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, 2000L);
-        curl_easy_setopt(h, CURLOPT_TIMEOUT, models ? 6L : 180L);
-        curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, receive);
-        curl_easy_setopt(h, CURLOPT_WRITEDATA, this);
-        if (!cfg.key.empty()) header("Authorization: Bearer " + cfg.key);
+        if (!cfg.key.empty()) http.header("Authorization: Bearer " + cfg.key);
         if (!models) {
-            header("Content-Type: application/json");
-            header("Accept: text/event-stream");
-            header("Expect:");
-            request = payload(q);
-            curl_easy_setopt(h, CURLOPT_POSTFIELDS, request.c_str());
-            curl_easy_setopt(h, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.size()));
+            http.header("Content-Type: application/json");
+            http.header("Accept: text/event-stream");
+            http.header("Expect:");
         }
-        curl_easy_setopt(h, CURLOPT_HTTPHEADER, headers.get());
-        if (curl_multi_add_handle(multi.get(), h) != CURLM_OK) throw Error("oMLX に接続できません");
+        http.start(url, models ? 6 : 180, models ? string{} : payload(q));
     }
-
-    ~Transfer() { curl_multi_remove_handle(multi.get(), easy.get()); }
 
     void chunk(SV data, string& answer) {
         if (data == "[DONE]") { finished = true; return; }
-        auto root = parse(data);
+        auto root = json::parse(string(data), "oMLX");
         if (field(root.get(), "error")) throw Error("oMLX が回答の生成を中断しました");
         auto* choices = field(root.get(), "choices");
         if (!choices || !json_object_is_type(choices, json_type_array) || !json_object_array_length(choices)) return;
@@ -197,6 +147,7 @@ struct Question::Transfer {
     }
 
     void readStream(string& answer, bool done) {
+        auto& incoming = http.incoming;
         if (incoming.empty()) return;
         auto first = incoming.find_first_not_of(" \t\r\n");
         if (first != SV::npos && incoming[first] == '{') {
@@ -220,22 +171,11 @@ struct Question::Transfer {
     }
 
     bool poll(Question& q) {
-        int running = 0;
-        if (curl_multi_perform(multi.get(), &running) != CURLM_OK) throw Error("oMLX との通信に失敗しました");
-        long status = 0;
-        curl_easy_getinfo(easy.get(), CURLINFO_RESPONSE_CODE, &status);
-        if (status >= 300) throw Error(httpError(status));
-        if (!running) {
-            int left = 0;
-            auto* msg = curl_multi_info_read(multi.get(), &left);
-            if (!msg || msg->msg != CURLMSG_DONE) throw Error("oMLX の応答を取得できません");
-            if (msg->data.result == CURLE_OPERATION_TIMEDOUT) throw Error("oMLX の応答がタイムアウトしました");
-            if (msg->data.result == CURLE_WRITE_ERROR) throw Error("oMLX の応答が大きすぎます");
-            if (msg->data.result != CURLE_OK) throw Error("この Mac の oMLX に接続できません。起動状態を確認してください");
-        }
+        bool running = !http.poll();
+        if (http.status >= 300) throw Error(httpError(http.status));
         if (q.stage == Stage::Models) {
             if (running) return false;
-            q.models = loadedModels(incoming);
+            q.models = loadedModels(http.incoming);
             q.selected = 0;
         } else {
             readStream(q.answer, !running);
@@ -250,6 +190,16 @@ struct Question::Transfer {
 
 Question::Question(const Document& doc, Pos start, Pos end)
     : source(doc.saveRegion(start, end)), quote(draft.normalize(doc.slice(start, end))) {}
+
+Question::Question(SV term, SV context)
+    : submitAfterLoad(true),
+      draft("見出し語を文脈に合わせて辞書のように日本語で簡潔に説明してください。"
+            "英語なら和訳、日本語なら読みと英訳を添え、必要なら類義語も示してください。"
+            "意味を特定できない場合はその旨を明記してください。前置きやMarkdownは不要です。"),
+      quote("見出し語: " + string(term)) {
+    if (!context.empty() && context != term) quote += "\n文脈: " + string(context);
+}
+
 Question::~Question() = default;
 
 bool Question::advance() {

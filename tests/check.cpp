@@ -29,6 +29,9 @@ static void textTests() {
     CHECK(clip("ab👩‍💻c", 3) == "ab");
     CHECK(clip("a\tあ", 6) == "a   あ");
     CHECK(wrapLines("a👩‍💻字\r\n\nがb", 3) == std::vector<string>{"a👩‍💻","字","","がb"});
+    CHECK(wrapLines("a very short time", 8, true) == std::vector<string>{"a very","short","time"});
+    CHECK(wrapLines("a very short time", 8) == std::vector<string>{"a very s","hort tim","e"});
+    CHECK(wrapLines("英語 abcdefgh ij", 5, true) == std::vector<string>{"英語","abcde","fgh","ij"});
     CHECK(clip("X\033]0;title\a", 30).find('\033') == SV::npos);
     Layout l;
     l.reset("abc海水土", 4);
@@ -219,6 +222,20 @@ static void inputTests() {
     CHECK(e.doc.cursor == Pos{});
     keys(e, "\007");
     CHECK(!e.ui.match && e.doc.cursor == e.doc.end());
+    keys(e, "\030h");
+    CHECK(!e.ui.help && e.doc.cursor == Pos{} && e.doc.mark == e.doc.end());
+    const auto revision = e.doc.revision();
+    for (SV shortcut : {"\030\010", "\030?", "\033OP"}) {
+        keys(e, shortcut);
+        CHECK(e.ui.help && e.ui.helpOffset == 0);
+        keys(e, "\016");
+        CHECK(e.ui.helpOffset == 1);
+        keys(e, shortcut);
+        CHECK(!e.ui.help && e.doc.revision() == revision);
+        CHECK(e.doc.cursor == Pos{} && e.doc.mark == e.doc.end());
+    }
+    keys(e, "\030\010\007");
+    CHECK(!e.ui.help && e.doc.mark == e.doc.end());
     keys(e, "\030h- [ ] 予定\030t");
     CHECK(e.doc.contents() == "- [x] 予定");
     keys(e, "\030u");
@@ -882,6 +899,10 @@ static void mouseTests() {
     CHECK(selection() == line);
     CHECK(!e.doc.dirty() && !e.doc.undo());
 
+    e.doc.cursor = {1, line.find("alpha") + 2};
+    keys(e, "\033@");
+    CHECK(selection() == "alpha" && !e.doc.dirty());
+
     load("intro\n" + line);
     mouse(MouseDown,6,1);
     auto frame = mouse(MouseDrag,9,1);
@@ -911,6 +932,24 @@ static void mouseTests() {
     click(2,0);
     click(2,0);
     CHECK(selection() == "東京");
+    const auto tokyo = e.doc.region();
+    keys(e, "\007\002\033@"); // Move from the end of 東京 back onto 京.
+    CHECK(e.doc.mark == tokyo.first && e.doc.cursor == tokyo.second);
+    CHECK(selection() == "東京" && !e.doc.dirty());
+    keys(e, "\030d");
+    CHECK(e.ui.dictionary && e.ui.dictionary->term == "東京");
+    keys(e, "\007\030i");
+    CHECK(e.ui.question && e.ui.question->quote == "東京");
+    CHECK(!e.doc.undo());
+
+    load("go café\n\nnext");
+    keys(e, "\005\033@");
+    CHECK(selection() == "café" && e.doc.cursor == Pos{0,e.doc[0].text.size()});
+    keys(e, "\033w\016\033@");
+    CHECK(!e.doc.mark && e.doc.cursor == Pos{1,0} && !e.doc.dirty());
+    keys(e, "\031");
+    CHECK(e.doc[1].text == "café");
+
     load("ab\tcd\nxyz");
     click(3,0);
     CHECK(e.doc.cursor == Pos{0,2});
@@ -994,12 +1033,21 @@ static void dictionaryTests() {
     e.doc.mark = Pos{1,13};
     keys(e, "\030d");
     CHECK(e.ui.dictionary && e.ui.dictionary->term == "San Francisco");
-    auto& entry = *e.ui.dictionary;
-    // Navigation and painting must not depend on which dictionaries are installed.
-    entry.text = "meaning\033[2J";
+    auto& lookup = *e.ui.dictionary;
+    CHECK(lookup.selected == DictionaryLookup::Mac && !lookup.running());
+    CHECK(lookup.entries[DictionaryLookup::Wikipedia].state == Definition::Idle);
+    CHECK(lookup.entries[DictionaryLookup::OMLX].state == Definition::Idle);
+    CHECK(!lookup.advance(e.doc));
+    // Navigation and painting must not depend on installed dictionaries or network access.
+    lookup.entries[DictionaryLookup::Mac].show("meaning\033[2J");
+    lookup.entries[DictionaryLookup::Wikipedia].show("second definition");
+    lookup.entries[DictionaryLookup::OMLX].show("third definition");
+    auto& entry = lookup.current();
     for (int i = 1; i < 35; ++i) entry.text += "\n説明 " + std::to_string(i);
     auto frame = e.draw();
     CHECK(frame.find("辞書") != SV::npos && frame.find("C-g 閉じる") != SV::npos);
+    CHECK(frame.find("[macOS辞書]") != SV::npos && frame.find("1/3") != SV::npos);
+    CHECK(frame.find("←→ 切替") != SV::npos && frame.find("Wikipedia(外部)") != SV::npos);
     CHECK(frame.find("meaning\033") == SV::npos && frame.find("\033[?25l") != SV::npos);
     CHECK(entry.pageSize == 10 && entry.offset == 0);
     keys(e, "\016");
@@ -1014,12 +1062,27 @@ static void dictionaryTests() {
     CHECK(entry.offset == 1);
     keys(e, "\033>\016");
     CHECK(entry.offset == 25 && e.draw().find("説明 34") != SV::npos);
+    keys(e, "\033[C");
+    frame = e.draw();
+    CHECK(lookup.selected == 1 && lookup.current().offset == 0);
+    CHECK(frame.find("2/3") != SV::npos && frame.find("[Wikipedia(外部)]") != SV::npos);
+    CHECK(frame.find("second definition") != SV::npos && !lookup.current().maxOffset());
+    keys(e, "\033[D");
+    CHECK(lookup.selected == 0 && entry.offset == 25 && e.draw().find("説明 34") != SV::npos);
+    keys(e, "\002");
+    CHECK(lookup.selected == 2 && e.draw().find("[oMLX]") != SV::npos);
+    keys(e, "\006");
+    CHECK(lookup.selected == 0 && entry.offset == 25);
     keys(e, "x\177\030u\033[200~paste\033[201~");
     e.key({MouseDown, {}, 10, 2});
     e.key({MouseUp, {}, 10, 2});
-    for (auto [w, h] : {std::pair{34, 7}, {2, 3}, {1, 2}, {80, 25}}) {
+    for (auto [w, h] : {std::pair{42, 7}, {27, 7}, {18, 3}, {2, 3}, {1, 2}, {80, 25}}) {
         e.resize(w, h);
-        CHECK(!e.draw().empty());
+        frame = e.draw();
+        CHECK(!frame.empty());
+        if (w == 42) CHECK(frame.find("Wikipedia(外部)") != SV::npos);
+        if (w == 27) CHECK(frame.find("Wiki(外部)") != SV::npos && frame.find("oMLX") != SV::npos);
+        if (w == 18) CHECK(frame.find("macOS辞書") != SV::npos);
         CHECK(entry.pageSize > 0 && entry.offset >= 0 && entry.offset <= entry.maxOffset());
     }
     keys(e, "\033<\020");
@@ -1032,8 +1095,13 @@ static void dictionaryTests() {
     e.doc.cursor = {1,13};
     keys(e, "\030d");
     CHECK(e.ui.dictionary && e.ui.dictionary->term == "Francisco");
-    e.ui.dictionary->text.clear();
+    e.ui.dictionary->current().show("");
     CHECK(e.draw().find("該当する項目がありません") != SV::npos);
+    keys(e, "\033[D");
+    CHECK(e.ui.dictionary->selected == DictionaryLookup::OMLX && e.ui.dictionary->running());
+    CHECK(e.ui.dictionary->entries[DictionaryLookup::Wikipedia].state == Definition::Idle);
+    keys(e, "\033[C");
+    CHECK(e.ui.dictionary->selected == DictionaryLookup::Mac && !e.ui.dictionary->running());
     keys(e, "\r");
     CHECK(!e.ui.dictionary && e.doc.cursor == Pos{1,13} && e.doc.mark == e.doc.cursor);
     e.doc.mark.reset();

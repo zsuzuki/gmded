@@ -118,11 +118,18 @@ void View::scroll(const Document& d, const UI& ui, int direction) {
     scrolling = true;
 }
 
+void Editor::selectWord(View::Hit hit) {
+    auto span = wordAt(doc, hit);
+    if (span.start == span.end) return;
+    doc.mark = span.start;
+    doc.cursor = span.end;
+}
+
 void Editor::mouseKey(const Key& k) {
     const bool wheel = k.code == WheelUp || k.code == WheelDown;
     const int delta = k.code == WheelUp ? -1 : 1;
     if (ui.dictionary) {
-        if (wheel) ui.dictionary->scroll(delta);
+        if (wheel) ui.dictionary->current().scroll(delta);
         return;
     }
     if (ui.question && ui.question->visible) {
@@ -168,16 +175,11 @@ void Editor::mouseKey(const Key& k) {
         ui.message.clear();
         view.beginDrag();
         doc.mark.reset();
-        auto span = mouse.anchor;
-        if (mouse.clicks == 2) span = wordAt(doc, span);
+        doc.cursor = mouse.anchor.start;
+        if (mouse.clicks == 2) selectWord(mouse.anchor);
         if (mouse.clicks == 3) {
-            span.start.byte = 0;
-            span.end.byte = doc[span.start.line].text.size();
-        }
-        doc.cursor = span.start;
-        if (mouse.clicks > 1 && span.start != span.end) {
-            doc.mark = span.start;
-            doc.cursor = span.end;
+            doc.cursor.byte = doc[doc.cursor.line].text.size();
+            if (doc.cursor.byte) doc.mark = Pos{doc.cursor.line, 0};
         }
     } else if (mouse.held) {
         if (k.code == MouseUp) {

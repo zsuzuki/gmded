@@ -1,4 +1,4 @@
-"""Exercise the actual editor against a loopback-only oMLX test server."""
+"""Exercise questions and dictionary lookups with loopback-only HTTP responses."""
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from pty_test import Session, QUIT, SAVE
 
@@ -33,6 +34,15 @@ class LocalOMLX(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.paths.append(self.path)
+        if self.path.startswith("/w/api.php?"):
+            self.server.wiki_headers = self.headers
+            self.server.wiki_started.set()
+            self.server.wiki_release.wait(5)
+            try:
+                self.reply(self.server.wiki_result, self.server.wiki_status)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         if self.headers.get("Authorization") != "Bearer local-test-only":
             return self.reply({"error": "not authorized"}, 401)
         self.reply({"models": self.server.models})
@@ -76,23 +86,115 @@ class QuestionIntegration(unittest.TestCase):
         server.paths, server.models, server.mode = [], MODELS, "stream"
         server.answer = "短い返答"
         server.release = threading.Event()
+        server.wiki_started = threading.Event()
+        server.wiki_release = threading.Event()
+        server.wiki_release.set()
+        server.wiki_status = 200
+        server.wiki_result = {"query": {"pages": [
+            {"title": "検索結果", "pageid": 123, "extract": "百科事典の冒頭\x1b]52;c;test\x07"}
+        ]}}
         self.addCleanup(server.server_close)
         thread = threading.Thread(target=server.serve_forever, args=(.02,), daemon=True)
         thread.start()
         self.addCleanup(server.shutdown)
         self.addCleanup(server.release.set)
+        self.addCleanup(server.wiki_release.set)
         tmp = tempfile.TemporaryDirectory(prefix="gmded-ask-")
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "unrelated-name.md"
         self.source = "outside\r\n選んだところ\r\n二行目\r\nother text"
         self.path.write_bytes(self.source.encode())
 
-    def open(self, key="local-test-only", *, before_ask=b"\x0e\x18 \x0e\x05"):
-        with patch.dict(os.environ, GMDED_OMLX_PORT=str(self.server.server_port), GMDED_OMLX_API_KEY=key):
+    def session(self, key="local-test-only"):
+        port = str(self.server.server_port)
+        with patch.dict(os.environ, GMDED_OMLX_PORT=port, GMDED_OMLX_API_KEY=key, GMDED_TEST_WIKIPEDIA_PORT=port):
             s = Session(self.path)
         self.addCleanup(s.close)
+        return s
+
+    def open(self, key="local-test-only", *, before_ask=b"\x0e\x18 \x0e\x05"):
+        s = self.session(key)
         s.send(before_ask + ASK)
         return s
+
+    def test_dictionary_sources_and_privacy(self):
+        self.server.wiki_release.clear()
+        term = "鎌倉 & C++"
+        line = "文脈だけ " + term + " 後ろ"
+        original = "outside\n" + line + "\nother text"
+        self.path.write_text(original)
+        s = self.session()
+        first = s.step(b"\x0e\x01" + b"\x06" * 5 + b"\x00" + b"\x06" * len(term) + b"\x18d")
+        self.assertIn("[macOS辞書]".encode(), first)
+        self.assertEqual(self.server.paths, [])
+        self.assertIn("Wikipedia を検索中".encode(), s.step(b"\x1b[C"))
+        self.assertTrue(self.server.wiki_started.wait(2))
+        self.assertEqual(len(self.server.paths), 1)
+        url = self.server.paths[0]
+        params = parse_qs(urlsplit(url).query)
+        self.assertEqual(params["gsrsearch"], [term])
+        self.assertEqual(params["explaintext"], ["1"])
+        self.assertIn("gmded", self.server.wiki_headers["User-Agent"])
+        self.assertIsNone(self.server.wiki_headers["Authorization"])
+        for private in ("文脈だけ", "後ろ", "outside", "other text", "unrelated-name", "local-test-only"):
+            self.assertNotIn(private, str(params) + str(self.server.wiki_headers))
+
+        # Both requests can progress while a different tab is displayed.
+        s.send(b"\x06")
+        self.assertIn("[oMLX]".encode(), s.read("最初の回答".encode()))
+        req = self.server.posted
+        self.assertEqual(req["model"], "recent")
+        self.assertIn("> 見出し語: " + term, req["messages"][-1]["content"])
+        self.assertIn("> 文脈: " + line, req["messages"][-1]["content"])
+        for private in ("outside", "other text", "unrelated-name", "local-test-only"):
+            self.assertNotIn(private, json.dumps(req))
+        self.assertIn("← 1/3 →".encode(), s.step(b"\x06"))
+        self.assertIn("← 2/3 →".encode(), s.step(b"\x1b[C"))
+        self.server.wiki_release.set()
+        wiki = s.read("百科事典の冒頭".encode())
+        self.assertIn(b"https://ja.wikipedia.org/?curid=123", wiki)
+        self.assertNotIn(b"\x1b]52;", wiki)
+        self.assertIn("最初の回答".encode(), s.step(b"\x06"))
+        self.server.release.set()
+        self.assertNotIn(b"\x1b]52;", s.read("と続き".encode()))
+        self.assertIn("百科事典の冒頭".encode(), s.step(b"\x02"))
+        self.assertIn("と続き".encode(), s.step(b"\x06"))
+        self.assertEqual(self.server.paths, [url, "/v1/models/status", "/v1/chat/completions"])
+        s.step(b"\x07\x1bw\x1b>\x19")
+        s.step(SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_text(), original + term)
+
+    def test_dictionary_cancel_preserves_question(self):
+        s = self.open(before_ask=b"")
+        s.read(b"recent")
+        s.step("残しておく質問")
+        s.step(SWITCH)
+        s.send(b"\x18d\x1b[D")
+        s.read("最初の回答".encode())
+        self.assertEqual(self.server.paths, ["/v1/models/status"] * 2 + ["/v1/chat/completions"])
+        self.assertIn("残しておく質問".encode(), s.step(b"\x07" + SWITCH))
+        s.finish(b"\x07" + QUIT)
+
+    def test_dictionary_error_retry_and_no_results(self):
+        self.server.wiki_status = 503
+        self.server.models = []
+        s = self.session()
+        s.send(b"\x18d\x06")
+        self.assertIn("C-r 再試行".encode(), s.read(b"HTTP 503"))
+        self.server.wiki_status = 200
+        self.server.wiki_result = {"batchcomplete": True}
+        s.send(b"\x12")
+        s.read("該当する記事がありません".encode())
+        s.send(b"\x06")
+        s.read("ロード済み".encode())
+        self.server.models = MODELS
+        self.server.mode = "json"
+        s.send(b"\x12")
+        s.read("短い返答".encode())
+        self.assertIn("該当する記事がありません".encode(), s.step(b"\x1b[D"))
+        self.assertIn("[macOS辞書]".encode(), s.step(b"\x02"))
+        s.finish(b"\r" + QUIT)
 
     def test_current_line_without_selection(self):
         self.server.mode = "json"
