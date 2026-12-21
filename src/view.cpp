@@ -1,0 +1,310 @@
+#include "view.hpp"
+
+#include <algorithm>
+#include <array>
+#include <climits>
+
+namespace gmd {
+using std::string;
+using std::to_string;
+
+void View::resize(Document& doc, int columns, int height) {
+    cols = std::max(1, columns);
+    rows = std::max(2, height);
+    margin = rows >= 12 ? 1 : 0;
+    left = cols >= 16 ? std::max(3, (cols - 96) / 2) : 0;
+    doc.wrap = std::max(1, cols - std::max(1, 2 * left));
+    invalidate();
+}
+
+void View::theme(bool isLight) {
+    if (light == isLight) return;
+    light = isLight;
+    invalidate();
+}
+
+string View::sgr(int style) const {
+    static constexpr int dark[] = {
+        0, 0xe5edf6, 0x9baec1, 0x506678, 0x66d5c2, 0x8ebcff, 0xffd18a, 0xc6a9fa, 0x90dba7, 0xffac98};
+    static constexpr int day[] = {
+        0, 0x172c40, 0x586b81, 0x92a2af, 0x00736b, 0x195fa8, 0x94500d, 0x7740ab, 0x28783e, 0xa3371d};
+    int fg = (light ? day : dark)[style & 255];
+    int bg = 0;
+    if (style & Selected) bg = light ? 0xb5e2e2 : 0x385670;
+    else if (style & Chip) bg = light ? 0xf1e9e1 : 0x382f39;
+    else if (style & Status) bg = light ? 0xe5edf1 : 0x263547;
+    else if (style & Active) bg = light ? 0xe8f4f3 : 0x223645;
+    else if (style & Panel) bg = light ? 0xf0f3f6 : 0x192331;
+    string s = "\033[0";
+    if (style & Bold) s += ";1";
+    if (style & Italic) s += ";3";
+    if (style & Underline) s += ";4";
+    if (style & Strike) s += ";9";
+    auto rgb = [&](int color) {
+        s += to_string(color >> 16) + ";" + to_string(color >> 8 & 255) + ";" + to_string(color & 255);
+    };
+    if (fg) { s += ";38;2;"; rgb(fg); }
+    if (bg) { s += ";48;2;"; rgb(bg); }
+    return s + "m";
+}
+
+std::vector<string> View::paint(const Rich& r, const Layout& l, int span, int inset, bool active) const {
+    std::vector<string> result;
+    size_t i = 0, run = 0;
+    for (int row = 0; row < l.rows(); ++row) {
+        string s;
+        if (active && inset >= 2) {
+            s.append(inset - 2, ' ');
+            s += sgr(Teal) + "▎ ";
+        } else if (!r.text.empty() || r.background) s.append(inset, ' ');
+        int last = -1, x = 0;
+        while (i + 1 < l.stops.size() && l.stops[i].row == row) {
+            auto& st = l.stops[i];
+            while (run + 1 < r.spans.size() && r.spans[run + 1].byte <= st.byte) ++run;
+            int style = r.spans[run].style | r.background;
+            if (style != last) {
+                s += sgr(style);
+                last = style;
+            }
+            if (x + st.cells <= span) appendVisible(s, l.glyph(r.text, i), st.cells);
+            x += st.cells;
+            ++i;
+        }
+        if (r.background && x < span) {
+            s += sgr(r.background);
+            s.append(span - x, ' ');
+        }
+        if (!s.empty()) s += "\033[0m";
+        result.push_back(std::move(s));
+    }
+    return result;
+}
+
+const std::vector<string>& View::line(const Document& d, const UI& ui, size_t i) {
+    const auto& item = d[i];
+    const bool active = i == d.cursor.line;
+    auto [a, b] = ui.match.value_or(d.region());
+    std::optional<std::pair<size_t, size_t>> highlight;
+    if (a < b && i >= a.line && (i < b.line || (i == b.line && b.byte)))
+        highlight = {i == a.line ? a.byte : 0, i == b.line ? b.byte : item.text.size()};
+    const bool raw = active || highlight;
+    const auto tableRevision = !raw && item.text.find('|') != SV::npos ? markdown.tableVersion(d, i) : 0;
+    auto& c = cache[item.version];
+    c.frame = frame;
+    if (!c.rows.empty() && c.tableRevision == tableRevision && c.raw == raw &&
+        c.highlight == highlight && c.active == active)
+        return c.rows;
+    c.tableRevision = tableRevision;
+    c.raw = raw;
+    c.active = active;
+    c.highlight = highlight;
+    if (raw) {
+        Rich r;
+        r.background = active ? Active : 0;
+        SV s(item.text);
+        if (highlight) {
+            const auto [start, end] = *highlight;
+            r.add(s.substr(0, start), Bright);
+            r.add(s.substr(start, end - start), Bright | Selected);
+            r.add(s.substr(end), Bright);
+        } else r.add(s, Bright);
+        c.rows = paint(r, d.layout(i), d.wrap, left, active);
+    } else {
+        Rich r = markdown.render(d, i);
+        Layout layout;
+        layout.reset(r.text, d.wrap);
+        c.rows = paint(r, layout, d.wrap, left);
+    }
+    return c.rows;
+}
+
+void View::documentPage(std::vector<string>& screen, const Document& d, const UI& ui) {
+    auto cursor = d.here();
+    const auto current = d.cursor.line;
+    const auto h = bodyRows();
+    auto height = [&](size_t i) { return static_cast<int>(line(d, ui, i).size()); };
+    bool above = current < top.line || (current == top.line && cursor.row < top.row);
+    int y = cursor.row;
+    if (!above) {
+        top.row = std::min(top.row, height(top.line) - 1);
+        y -= top.row;
+        for (size_t i = top.line; i < current && y < h; ++i) y += height(i);
+    }
+    if (center || above || y >= h) {
+        int goal = center ? h / 2 : above ? 0 : h - 1;
+        top = {current, cursor.row};
+        y = 0;
+        while (y < goal && (top.line || top.row)) {
+            if (!top.row) top.row = height(--top.line);
+            int n = std::min(goal - y, top.row);
+            top.row -= n;
+            y += n;
+        }
+        center = false;
+    }
+    cx = std::min(cols - 1, left + cursor.x);
+    cy = margin + y;
+    int target = margin;
+    for (size_t i = top.line; i < d.size() && target < rows - 1; ++i) {
+        const auto& rendered = line(d, ui, i);
+        for (size_t j = i == top.line ? top.row : 0; j < rendered.size() && target < rows - 1; ++j)
+            screen[target++] = rendered[j];
+    }
+    std::erase_if(cache, [&](const auto& v) { return v.second.frame + 2 < frame; });
+}
+
+string View::footer(const Document& d, const UI& ui) {
+    Rich bar;
+    bar.background = Status;
+    if (ui.question && ui.question->visible) {
+        bar.add(clip(" " + string(ui.question->controls()), cols), Teal);
+    } else if (!ui.prompt.empty()) {
+        string prefix = clip(" " + ui.prompt + " ", std::max(0, cols - 4));
+        bar.add(prefix, Teal | Bold);
+        int start = width(prefix);
+        Layout input;
+        input.reset(ui.input, INT_MAX);
+        int point = input.stops[input.at(ui.inputByte)].column;
+        auto first = input.stops.begin();
+        while (first->column < point - (cols - start - 1)) ++first;
+        bar.add(clip(SV(ui.input).substr(first->byte), cols - start), Bright);
+        cx = start + point - first->column;
+        cy = rows - 1;
+    } else if (ui.insert.active()) {
+        if (rows <= 3) {
+            const auto& menu = ui.insert;
+            bar.add(clip(menu.items()[menu.selected()] + "  Enter 確定  C-g 中止", cols), Teal | Bold);
+        } else bar.add(clip(" " + string(ui.insert.controls()), cols), Teal);
+    } else if (ui.help) {
+        bar.add(clip(" ↑ ↓ スクロール     F1 / C-g 閉じる", cols), Teal | Bold);
+    } else if (!ui.message.empty()) {
+        bar.add(clip(" " + ui.message, cols), Gold);
+    } else {
+        string pos = " " + to_string(d.cursor.line + 1) + "/" + to_string(d.size()) +
+                     " 行  " + to_string(d.here().column + 1) + " 列 ";
+        if (width(pos) + 10 > cols) pos.clear();
+        if (cols >= 56) bar.add("  gmded   ", Teal | Bold);
+        else bar.add(" ");
+        if (d.dirty()) bar.add("● ", Gold);
+        auto file = ui.filename.empty() ? "無題" : ui.filename.substr(ui.filename.find_last_of('/') + 1);
+        int available = cols - width(bar.text) - width(pos);
+        int room = std::max(1, available - (available >= 33 ? 20 : 0));
+        if (width(file) > room) file = clip(file, room - 1) + "…";
+        bar.add(file, Bright | Bold);
+        string hints;
+        if (ui.question) hints = ui.question->running() ? "oMLX 通信中   C-x q" : "C-x q 質問画面";
+        else if (d.mark) hints = *d.mark == d.cursor ? "マーク設定中" : "C-x i 編集・質問";
+        else if (auto suggestion = InsertMenu::suggestion(d); !suggestion.empty()) hints = suggestion;
+        else if (available - width(file) >= 39) hints = "C-x C-s 保存   C-x C-c 終了   F1 ヘルプ";
+        else if (available - width(file) >= 24) hints = "C-x C-s 保存   F1 ヘルプ";
+        else if (available - width(file) >= 12) hints = "F1 ヘルプ";
+        int gap = cols - width(bar.text) - width(pos);
+        if (!hints.empty() && width(hints) + 2 <= gap) {
+            bar.add(string((gap - width(hints)) / 2, ' '));
+            bar.add(hints, Muted);
+        }
+        bar.add(string(std::max(0, cols - width(bar.text) - width(pos)), ' '));
+        bar.add(pos, Muted);
+    }
+    Layout layout;
+    layout.reset(bar.text, cols);
+    return paint(bar, layout, cols, 0).front();
+}
+
+void View::insertPopup(std::vector<string>& screen, const InsertMenu& menu) const {
+    if (rows <= 3) return;
+    auto items = menu.items();
+    int n = static_cast<int>(items.size());
+    int below = rows - 2 - cy;
+    int desired = std::min(n, menu.commandMenu() ? 6 : 5) + 1;
+    bool above = below < desired && cy > below;
+    int height = std::min(desired, above ? cy : below);
+    int firstY = above ? cy - height : cy + 1;
+    int capacity = std::max(1, height - 1);
+    int first = std::clamp(menu.selected() - capacity / 2, 0, n - capacity);
+    int w = std::min(cols, 32);
+    int x = std::min(cx, cols - w);
+    auto place = [&](int y, SV value, int ink, bool selected, bool title) {
+        Rich r;
+        r.background = selected ? Selected : Status;
+        r.add(clip(title ? "  " : selected ? " › " : "   ", w), Teal | Bold);
+        r.add(clip(value, w - (title ? 2 : 3)), ink);
+        Layout l;
+        l.reset(r.text, w);
+        // Overlay only these cells. The normal line diff restores the text when closed.
+        screen[y] += "\033[" + to_string(x + 1) + "G" + paint(r, l, w, 0).front();
+    };
+    if (height > 1) place(firstY++, menu.title(), Teal | Bold, false, true);
+    for (int i = 0; i < capacity; ++i) {
+        bool selected = first + i == menu.selected();
+        place(firstY + i, items[first + i], selected ? Bright | Bold : Body, selected, false);
+    }
+}
+
+static constexpr std::pair<SV, SV> entries[] = {
+        {"gmded", "カーソル行を原文で編集。移動すると整形表示に戻ります。"},
+        {"C- / M-", "Control / Option（Alt 設定時）または Esc の後に次のキー"},
+        {"C-x C-s / C-x C-w", "保存 / 別名で新規保存"},
+        {"C-x C-c / C-g", "終了 / 操作をキャンセル"},
+        {"C-x i", "表・コードブロックの操作 / 選択文を引用して oMLX に質問"},
+        {"C-x q", "質問画面と本文を切り替え。C-g で質問を閉じる"},
+        {"Tab / Shift-Tab", "表の次 / 前のセル。最後のセルで Tab を押すと行を追加"},
+        {"C-b C-f C-p C-n", "左・右・上・下（矢印キーも使用可）"},
+        {"C-a / C-e", "行頭 / 行末"},
+        {"M-b / M-f", "前の単語 / 次の単語"},
+        {"M-< / M->", "文書の先頭 / 末尾"},
+        {"M-v / C-v / C-l", "前ページ / 次ページ / カーソル行を中央に"},
+        {"C-s / C-r", "前方検索 / 後方検索。同じキーで次の候補へ"},
+        {"C-d / M-d", "右の文字 / 次の単語を削除"},
+        {"C-k / C-u / C-y", "行末まで切り取り / 行頭まで切り取り / 貼り付け"},
+        {"C-@ / C-x h", "マーク設定（C-Space も可） / すべて選択"},
+        {"C-w / M-w", "選択部分を切り取り / コピー（エディタ内）"},
+        {"C-_ / C-x u", "元に戻す"},
+        {"M-_ / C-x r", "やり直す"},
+        {"C-x t / C-o", "チェックボックス切替 / カーソル位置で改行して元の行に残る"},
+        {"⌘V", "macOS から貼り付け"}
+};
+
+int View::maxHelpOffset() const {
+    return std::max(0, static_cast<int>(std::size(entries)) - bodyRows());
+}
+
+void View::helpPage(std::vector<string>& screen, const UI& ui) {
+    int i = margin;
+    int first = std::clamp(ui.helpOffset, 0, maxHelpOffset());
+    for (int j = first; j < static_cast<int>(std::size(entries)) && i < rows-1; ++j) {
+        auto [key, desc] = entries[j];
+        Rich r;
+        r.add(key, j ? Teal | Bold : Gold | Bold);
+        r.add(string(std::max(2, 21 - width(key)), ' '));
+        r.add(desc, j ? Body : Bright);
+        Layout l;
+        l.reset(r.text, cols - left);
+        screen[i++] = paint(r, l, cols - left, left).front();
+    }
+}
+
+string View::draw(const Document& d, const UI& ui) {
+    ++frame;
+    std::vector<string> screen(rows);
+    bool asking = ui.question && ui.question->visible;
+    if (asking) questionPage(screen, *ui.question);
+    else if (ui.help) helpPage(screen, ui);
+    else {
+        documentPage(screen, d, ui);
+        if (ui.insert.active()) insertPopup(screen, ui.insert);
+    }
+    screen.back() = footer(d, ui);
+    auto move = [](int x, int y) { return "\033[" + to_string(y + 1) + ";" + to_string(x + 1) + "H"; };
+    string out = "\033[?2026h";
+    if (previous.empty()) out += "\033[0m\033[2J";
+    for (int y = 0; y < rows; ++y) {
+        if (previous.empty() ? screen[y].empty() : screen[y] == previous[y]) continue;
+        out += move(0, y) + "\033[2K" + screen[y];
+    }
+    previous.swap(screen);
+    if (ui.help || (asking && !ui.question->composing())) out += "\033[?25l";
+    else out += move(cx, cy) + "\033[?25h";
+    return out + "\033[?2026l";
+}
+}

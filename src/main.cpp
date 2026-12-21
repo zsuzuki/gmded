@@ -1,0 +1,62 @@
+#include "editor.hpp"
+
+#include <cerrno>
+#include <cstdio>
+#include <unistd.h>
+
+using namespace gmd;
+
+static void usage() {
+    std::puts(
+        "gmded [--] [file.md]\n"
+        "Ghostty 用 Markdown エディタ。ファイルを省略すると新規バッファを開きます。\n"
+        "C-x i 編集・選択文を引用して oMLX に質問   C-x q 質問画面\n"
+        "C-x C-s 保存   C-x C-c 終了   C-s 検索   C-_ 元に戻す   F1 ヘルプ");
+}
+
+int main(int argc, char** argv) try {
+    int i = 1;
+    if (i < argc && SV(argv[i]) == "--") ++i;
+    else if (i < argc && (SV(argv[i]) == "-h" || SV(argv[i]) == "--help")) { usage(); return 0; }
+    else if (i < argc && SV(argv[i]).starts_with('-')) { usage(); return 2; }
+    if (argc - i > 1) { usage(); return 2; }
+    Editor editor(i < argc ? argv[i] : "");
+    Decoder decoder;
+    Terminal terminal;
+    auto resize = [&] {
+        auto [w, h] = terminal.size();
+        editor.resize(w, h);
+    };
+    resize();
+    terminal.send(editor.draw());
+    for (;;) {
+        auto event = terminal.wait(editor.requesting());
+        if (event == Terminal::Exit) return editor.doc.dirty() ? 1 : 0;
+        if (event == Terminal::Input) {
+            char buf[16384];
+            auto n = read(STDIN_FILENO, buf, sizeof buf);
+            if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (n <= 0) return editor.doc.dirty() ? 1 : 0;
+            auto keys = decoder.feed(SV(buf, n));
+            if (keys.empty()) continue;
+            for (const auto& k : keys) {
+                editor.key(k);
+                if (editor.exiting) return 0;
+                if (editor.suspend) {
+                    terminal.suspend();
+                    editor.suspend = false;
+                    resize();
+                }
+            }
+        } else if (event != Terminal::Tick) {
+            if (event == Terminal::Suspend) terminal.suspend();
+            resize();
+        }
+        bool changed = editor.advanceQuestion();
+        if (event == Terminal::Tick && !changed) continue;
+        terminal.send(editor.draw());
+    }
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "gmded: %s\n", clip(e.what(), 512).c_str());
+    return 1;
+}

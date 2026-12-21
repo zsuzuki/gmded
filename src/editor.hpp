@@ -1,0 +1,41 @@
+#pragma once
+
+#include "file.hpp"
+#include "terminal.hpp"
+#include "view.hpp"
+
+namespace gmd {
+class Editor {
+    enum class Mode { Edit, Prefix, Search, SaveAs, Quit };
+    Mode mode = Mode::Edit;
+    File file;
+    KillBuffer killBuffer;
+    std::string savedQuery;
+    bool appendKill = false, quitAfterSave = false;
+    int desiredX = -1;
+    Pos searchOrigin;
+    int direction = 1;
+    void cut(Pos a, Pos b, bool append = false);
+    void cancel();
+    void prefix(int code);
+    void prompt(const Key&);
+    void search(bool repeat);
+    void save(bool as, bool quit);
+    void writeFile();
+    void toggleTask();
+    void context();
+    void questionKey(const Key&);
+public:
+    Document doc;
+    UI ui;
+    View view;
+    bool exiting = false, suspend = false;
+
+    explicit Editor(std::string name = {});
+    void resize(int columns, int height);
+    void key(const Key&);
+    bool requesting() const { return ui.question && ui.question->running(); }
+    bool advanceQuestion();
+    std::string draw() { return view.draw(doc, ui); }
+};
+}

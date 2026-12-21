@@ -1,0 +1,628 @@
+#include "editor.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <sys/resource.h>
+
+using namespace gmd;
+using std::string;
+#define CHECK(...) do { if (!(__VA_ARGS__)) { \
+    std::fprintf(stderr, "FAIL %s:%d  %s\n", __FILE__, __LINE__, #__VA_ARGS__); std::exit(1); \
+} } while (false)
+
+static void keys(Editor& e, SV input) {
+    Decoder decoder;
+    for (auto& k : decoder.feed(input)) e.key(k);
+}
+
+static void textTests() {
+    CHECK(validText("が👩‍💻"));
+    CHECK(!validText("\xff"));
+    CHECK(!validText(SV("hi\0", 3)));
+    CHECK(width("が") == 2);
+    CHECK(width("a秋b") == 4);
+    CHECK(width("👩‍💻🇯🇵🌊") == 6);
+    CHECK(width("é") == 1);
+    CHECK(clip("ab👩‍💻c", 3) == "ab");
+    CHECK(clip("a\tあ", 6) == "a   あ");
+    CHECK(clip("X\033]0;title\a", 30).find('\033') == SV::npos);
+    Layout l;
+    l.reset("abc海水土", 4);
+    CHECK(l.rows() == 3 && l.stops[3].row == 1 && l.stops[3].x == 0);
+    CHECK(l.nearest(1, 2) == 6 && l.nearest(1, 8) == 6);
+    Document j("田が🇯🇵👩‍💻");
+    Pos p = j.end();
+    for (auto s : {"👩‍💻", "🇯🇵", "が", "田"}) {
+        auto q = j.step(p, -1);
+        CHECK(j.slice(q,p) == s);
+        CHECK(j.step(q,1) == p);
+        p = q;
+    }
+    CHECK(p == Pos{});
+    Document wrapped("abcd次の段\nxyz");
+    wrapped.wrap = 4;
+    p = wrapped.vertical({0, 2}, 1, 2);
+    CHECK(p == Pos{0, 7});
+    CHECK(wrapped.vertical(p, -1, 2) == Pos{0, 2});
+}
+
+static void documentTests() {
+    string original = "\xef\xbb\xbf# Title\r\n海\n\r\n終";
+    Document d(original);
+    CHECK(d.contents() == original);
+    CHECK(d.size() == 4);
+    CHECK(d.normalize("a\rb\nc\r\n") == "a\r\nb\r\nc\r\n");
+    d.cursor = {0, 2};
+    d.mark = {3, 0};
+    d.insert("次の\r\n行");
+    CHECK(d.contents() == "\xef\xbb\xbf# 次の\r\n行終");
+    CHECK(d.cursor == Pos{1, 3});
+    CHECK(d.undo() && d.contents() == original && !d.dirty());
+    CHECK(d.redo() && d.dirty());
+    d.didSave();
+    CHECK(!d.dirty());
+    CHECK(d.undo() && d.dirty());
+    d.insert("a", true);
+    d.insert("b", true);
+    CHECK(d.dirty() && !d.redo());
+    CHECK(d.undo() && d.contents() == original);
+    Document f("top\n````sh\n```\n## code\n````\nend");
+    CHECK(f[3].in.count == 4 && !f[5].in.marker);
+    auto unchanged = f[5].version;
+    f.edit({2,0}, {2,0}, "x");
+    CHECK(unchanged == f[5].version);
+    f.edit({4,0}, {4,1}, "");
+    CHECK(f[5].in.count == 4);
+    CHECK(f.undo() && !f[5].in.marker);
+    Document join("👨👩");
+    join.cursor = {0,4};
+    join.insert("‍");
+    CHECK(join.cursor == join.end());
+    CHECK(join.undo() && join.cursor == Pos{0,4});
+    CHECK(join.redo() && join.cursor == join.end());
+}
+
+static void randomEdits() {
+    std::mt19937 rng(345);
+    Document doc;
+    std::vector<string> snapshots{""};
+    static constexpr SV inserts[] = {"a", "\n", "あ", "\r\n文書", "👩‍💻", "\n\n\n", "", "x\nY", "が"};
+    for (int i = 0; i < 2500; ++i) {
+        auto position = [&] {
+            size_t n = rng() % doc.size();
+            auto& stops = doc.layout(n).stops;
+            return Pos{n, stops[rng() % stops.size()].byte};
+        };
+        Pos a = position(), b = position();
+        if (b < a) std::swap(a, b);
+        string add(inserts[rng() % std::size(inserts)]);
+        if (a == b && add.empty()) continue;
+        auto expected = doc.slice({}, a) + add + doc.slice(b, doc.end());
+        doc.cursor = b;
+        doc.edit(a, b, add);
+        CHECK(doc.contents() == expected);
+        CHECK(doc.snap(doc.cursor) == doc.cursor);
+        snapshots.push_back(expected);
+    }
+    for (size_t n = snapshots.size() - 1; n; --n)
+        CHECK(doc.undo() && doc.contents() == snapshots[n - 1]);
+    CHECK(!doc.undo());
+    for (size_t n = 1; n < snapshots.size(); ++n)
+        CHECK(doc.redo() && doc.contents() == snapshots[n]);
+    CHECK(!doc.redo());
+}
+
+static void markdownTests() {
+    Document d("# 春\n**太字**と *斜体* と [海](https://example.com)\n"
+               "> `code` と ~~線~~\n- [x] done\n  - list\n---\n"
+               "```md\n**raw**\n```\n![花](a.png)\n"
+               "|名前|額|\n|:--|--:|\n|A|300|\n|大阪|2|\n"
+               "1. a &amp; b\n\\*literal\\*\n### ###\n**未完");
+    Markdown md;
+    auto render = [&](size_t n) { return md.render(d,n); };
+    CHECK(render(0).text == "春" && (render(0).spans.front().style & Bold));
+    auto r = render(1);
+    CHECK(r.text == "太字と 斜体 と 海");
+    CHECK((r.spans.front().style & Bold) && (r.spans.back().style & Underline));
+    CHECK(render(2).text == "│ code と 線");
+    CHECK(render(2).spans.back().style & Strike);
+    CHECK(render(3).text == "✓ done" && render(4).text == "  ◦ list");
+    CHECK(render(5).text.starts_with("──"));
+    CHECK(render(6).text.starts_with("╭─ md"));
+    CHECK(render(7).text == "│ **raw**");
+    CHECK(render(8).text.starts_with("╰─"));
+    CHECK(render(9).text == "▧ 花");
+    CHECK(render(12).text == "│ A    │ 300 │");
+    CHECK(render(13).text == "│ 大阪 │   2 │");
+    CHECK(width(render(10).text) == width(render(11).text));
+    CHECK(render(14).text == "1. a & b");
+    CHECK(render(15).text == "*literal*");
+    CHECK(render(16).text.empty());
+    CHECK(render(17).text == "**未完");
+    d.edit({12,1},{12,2},"もっと長い名前");
+    CHECK(width(render(10).text) == width(render(12).text));
+    auto wide = width(render(12).text);
+    d.undo();
+    CHECK(width(render(12).text) < wide);
+    CHECK(render(13).text == "│ 大阪 │   2 │");
+    d.edit({11,0}, {11,d[11].text.size()}, "text");
+    CHECK(render(13).text == "|大阪|2|");
+    d.undo();
+    CHECK(render(13).text == "│ 大阪 │   2 │");
+    d.edit({0,0},{0,0},"\n");
+    CHECK(render(14).text == "│ 大阪 │   2 │");
+    d.edit({14,1}, {14,7}, "東京スカイツリー");
+    CHECK(width(render(11).text) == width(render(14).text));
+    d.undo();
+    CHECK(render(14).text == "│ 大阪 │   2 │");
+}
+
+static void inputTests() {
+    Decoder dec;
+    string stream = "Aあ\033[D\033f\033[200~one\r\n👩‍💻\030\003\033[201~\033]11;rgb:ffff/ffff/ffff\033\\"
+                    "\033]11;rgb:10/20/30\a\033OP";
+    std::vector<Key> result;
+    for (char c : stream) {
+        auto keys = dec.feed(SV(&c,1));
+        result.insert(result.end(), keys.begin(), keys.end());
+    }
+    CHECK(result.size() == 8);
+    CHECK(result[0].code == 'A' && result[1].text == "あ");
+    CHECK(result[2].code == Left && result[3].code == meta('f'));
+    CHECK(result[4].code == Paste && result[4].text == "one\r\n👩‍💻\030\003");
+    CHECK(result[5].code == Light && result[6].code == Dark && result[7].code == Help);
+    Editor e;
+    e.resize(80, 24);
+    keys(e, "abc\rsecond\001\020\013\013");
+    CHECK(e.doc.contents() == "second");
+    keys(e, "\031");
+    CHECK(e.doc.contents() == "abc\nsecond");
+    keys(e, "\033<\030 \006\006\033w\033>\031");
+    CHECK(e.doc.contents() == "abc\nsecondab");
+    keys(e, "\037");
+    CHECK(e.doc.contents() == "abc\nsecond");
+    keys(e, "\030r");
+    CHECK(e.doc.contents() == "abc\nsecondab");
+    keys(e, "\023ab");
+    CHECK(e.ui.match && e.doc.cursor == Pos{});
+    keys(e, "\023");
+    CHECK(e.doc.cursor == Pos{1,6});
+    keys(e, "\022");
+    CHECK(e.doc.cursor == Pos{});
+    keys(e, "\007");
+    CHECK(!e.ui.match && e.doc.cursor == e.doc.end());
+    keys(e, "\030h- [ ] 予定\030t");
+    CHECK(e.doc.contents() == "- [x] 予定");
+    keys(e, "\030u");
+    CHECK(e.doc.contents() == "- [ ] 予定");
+    keys(e, "\030\003\007");
+    CHECK(!e.exiting && e.doc.dirty());
+    keys(e, "\030\003n");
+    CHECK(e.exiting);
+}
+
+static void choose(Editor& e, SV option) {
+    keys(e, "\030i");
+    CHECK(e.ui.insert.active());
+    auto items = e.ui.insert.items();
+    auto it = std::find(items.begin(), items.end(), option);
+    CHECK(it != items.end());
+    for (auto i = items.begin(); i != it; ++i) keys(e, "\016");
+    keys(e, "\r");
+}
+
+static void tableCommandTests() {
+    Editor e;
+    e.resize(90, 24);
+    const string before = "前\n";
+    const string after = "\r\n後";
+    const string header = "  | 項目 | 個数 |\r\n  | :--- | ---: |\n";
+    const string first = "  | A\\|B | 12 |";
+    const string last = "  | 米 | 34 |";
+    const string table = header + first + "\r\n" + last;
+    const string original = before + table + after;
+    e.doc = Document(original);
+    const Pos point{3, first.find("12")};
+    e.doc.cursor = point;
+    keys(e, "\030i");
+    CHECK(e.ui.insert.title().find("2 列目") != SV::npos);
+    CHECK(e.draw().find("この列を削除") != SV::npos);
+    keys(e, "\007");
+    CHECK(e.doc.cursor == point && !e.doc.dirty());
+    auto undo = [&] {
+        auto result = e.doc.contents();
+        CHECK(e.doc.undo() && e.doc.contents() == original && !e.doc.dirty());
+        CHECK(e.doc.cursor == point);
+        CHECK(e.doc.redo() && e.doc.contents() == result);
+        CHECK(e.doc.undo());
+    };
+
+    choose(e, "下に行を追加");
+    CHECK(e.doc[4].text == "  |  |  |" && e.doc.cursor == Pos{4,7});
+    CHECK(e.doc[3].text == first && e.doc[5].text == last);
+    undo();
+    choose(e, "上に行を追加");
+    CHECK(e.doc[3].text == "  |  |  |" && e.doc.cursor == Pos{3,7});
+    CHECK(e.doc[4].text == first && e.doc[5].text == last);
+    undo();
+    choose(e, "この行を削除");
+    CHECK(e.doc.contents() == before + header + last + after);
+    CHECK(e.doc.cursor.line == 3);
+    undo();
+    choose(e, "左に列を追加");
+    CHECK(e.doc.contents() == before + "  | 項目 |  | 個数 |\r\n  | :--- | --- | ---: |\n"
+          "  | A\\|B |  | 12 |\r\n  | 米 |  | 34 |" + after);
+    CHECK(e.doc.cursor == Pos{3, first.find("12")});
+    undo();
+    choose(e, "右に列を追加");
+    CHECK(e.doc[2].text == "  | :--- | ---: | --- |");
+    CHECK(e.doc[3].text == first + "  |");
+    CHECK(e.doc[4].text == last + "  |");
+    undo();
+    choose(e, "この列を削除");
+    CHECK(e.doc.contents() == before + "  | 項目 |\r\n  | :--- |\n  | A\\|B |\r\n  | 米 |" + after);
+    CHECK(tableRange(e.doc, 3).align == std::vector<char>{'l'});
+    undo();
+
+    for (size_t row : {1,2}) {
+        e.doc.cursor = {row, 2};
+        keys(e, "\030i");
+        auto options = e.ui.insert.items();
+        CHECK(std::find(options.begin(), options.end(), "この行を削除") == options.end());
+        keys(e, "\r");
+        CHECK(e.doc[3].text == "  |  |  |" && e.doc[4].text == first);
+        CHECK(e.doc.undo());
+    }
+    e.doc = Document("名前 | 数量\n:--- | ---:\n甲 | 1");
+    e.doc.cursor = {2,0};
+    choose(e, "この列を削除");
+    CHECK(tableRange(e.doc,0).align == std::vector<char>{'r'});
+    CHECK(e.doc[2].text.find("1") != SV::npos);
+    keys(e, "\030i");
+    auto options = e.ui.insert.items();
+    CHECK(std::find(options.begin(), options.end(), "この列を削除") == options.end());
+    keys(e, "\007");
+    choose(e, "この行を削除");
+    CHECK(e.doc.size() == 2 && e.doc.cursor.line == 0);
+    choose(e, "先頭にデータ行を追加");
+    CHECK(e.doc[2].text == "|  |" && e.doc.cursor == Pos{2,2});
+
+    e.doc = Document("| A | B | C |\n| --- | --- | --- |\n| x |\n| a | b | c | extra |");
+    e.doc.cursor = {0,6};
+    choose(e, "この列を削除");
+    CHECK(e.doc[2].text == "| x |  |" && e.doc[3].text == "| a | c | extra |");
+}
+
+static void codeCommandTests() {
+    Editor e;
+    e.resize(90,24);
+    const string block = "  ~~~~cpp\r\n| A | B |\r\n|---|---|\r\n~~~\r\n海\r\n  ~~~~~";
+    const string source = "前\r\n" + block + "\r\n後\r\n";
+    e.doc = Document(source);
+    for (size_t i = 1; i <= 6; ++i) {
+        e.doc.cursor = {i,0};
+        keys(e, "\030i");
+        CHECK(e.ui.insert.title() == "コードブロック");
+        keys(e, "\007");
+        CHECK(!e.doc.dirty() && e.doc.cursor == Pos{i,0});
+    }
+    e.doc.cursor = {3,2};
+    choose(e, "ブロックをコピー");
+    CHECK(e.doc.contents() == source && !e.doc.dirty() && e.doc.cursor == Pos{3,2});
+    choose(e, "下に貼り付け");
+    CHECK(e.doc.contents() == "前\r\n" + block + "\r\n" + block + "\r\n後\r\n");
+    CHECK(e.doc.cursor == Pos{7,0} && e.doc[12].out.marker == 0);
+    CHECK(e.doc.undo() && e.doc.cursor == Pos{3,2});
+    choose(e, "下に複製");
+    CHECK(e.doc.size() == 15);
+    CHECK(e.doc.undo() && !e.doc.dirty());
+    choose(e, "言語を変更");
+    keys(e, "\025rust\r");
+    CHECK(e.doc[1].text == "  ~~~~rust" && e.doc.cursor == Pos{3,2});
+    CHECK(e.doc.undo());
+    choose(e, "ブロックを削除");
+    CHECK(e.doc.contents() == "前\r\n後\r\n" && e.doc.cursor == Pos{1,0});
+    CHECK(e.doc.undo() && e.doc.contents() == source);
+    CHECK(e.doc.redo() && e.doc.contents() == "前\r\n後\r\n");
+    keys(e, "\033>");
+    choose(e, "コードブロックを貼り付け");
+    CHECK(e.doc.contents() == "前\r\n後\r\n" + block);
+    choose(e, "ブロックを切り取り");
+    CHECK(e.doc.contents() == "前\r\n後");
+    keys(e, "\r\031");
+    CHECK(e.doc.contents() == "前\r\n後\r\n" + block);
+    keys(e, "\033<\013\030i");
+    CHECK(e.ui.insert.items().size() == 2); // ordinary kill replaces the block clipboard
+    keys(e, "\007");
+
+    e.doc = Document("```txt\n海\n```");
+    e.doc.cursor = e.doc.end();
+    choose(e, "ブロックを削除");
+    CHECK(e.doc.contents().empty() && e.doc.cursor == Pos{});
+    CHECK(e.doc.undo() && e.doc.cursor == e.doc.end());
+    choose(e, "下に複製");
+    CHECK(e.doc.contents() == "```txt\n海\n```\n```txt\n海\n```");
+    e.doc = Document("前\n```python\n未完\n残す");
+    e.doc.cursor = {2,0};
+    keys(e, "\030i");
+    CHECK(!e.ui.insert.active() && !e.ui.message.empty() && !e.doc.dirty());
+}
+
+static void insertTests() {
+    Editor e;
+    e.resize(90, 28);
+    keys(e, "\030i");
+    auto frame = e.draw();
+    CHECK(frame.find("ブロックを挿入") != SV::npos);
+    CHECK(frame.find("コードブロック") != SV::npos);
+    keys(e, "\r4\t3");
+    CHECK(!e.doc.dirty() && e.doc.contents().empty());
+    CHECK(e.draw().find("データ行数") != SV::npos);
+    keys(e, "\007");
+    CHECK(!e.ui.insert.active() && !e.doc.undo());
+    CHECK(e.draw().find("データ行数") == SV::npos);
+    keys(e, "\030i\r2\t1\r");
+    CHECK(e.doc.contents() == "|  |  |\n| --- | --- |\n|  |  |");
+    CHECK(e.doc.cursor == Pos{0,2});
+    CHECK(e.doc.undo() && !e.doc.dirty());
+    CHECK(e.doc.redo() && e.doc.cursor == Pos{0,2});
+    keys(e, "名前\t数\t");
+    CHECK(e.doc.cursor == Pos{2,2});
+    keys(e, "茶\t2\t");
+    CHECK(e.doc.cursor == Pos{3,2});
+    CHECK(e.doc.contents() == "| 名前 | 数 |\n| --- | --- |\n| 茶 | 2 |\n|  |  |");
+    keys(e, "\033[Z");
+    CHECK(e.doc.cursor == Pos{2,9});
+    keys(e, "\033[Z\033[Z");
+    CHECK(e.doc.cursor == Pos{0,14});
+    keys(e, "\033[Z\033[Z");
+    CHECK(e.doc.cursor == Pos{0,8});
+
+    Editor h;
+    h.resize(70, 10);
+    h.doc = Document("  | a\\|b | 金額 |\r\n末尾");
+    keys(h, "\005\t");
+    CHECK(h.ui.insert.title().find("2 列") != SV::npos);
+    keys(h, "1\r");
+    CHECK(h.doc.contents() == "  | a\\|b | 金額 |\r\n  | --- | --- |\r\n  |  |  |\r\n末尾");
+    CHECK(h.doc.cursor == Pos{2,4});
+    keys(h, "\033[Z");
+    CHECK(h.doc.cursor == Pos{0,17});
+    keys(h, "\030u");
+    CHECK(h.doc.contents() == "  | a\\|b | 金額 |\r\n末尾" && !h.doc.dirty());
+
+    Editor t;
+    t.resize(90,24);
+    keys(t, "|");
+    CHECK(t.draw().find("Tab  表を作成") != SV::npos);
+    keys(t, "\t\006\t\002\r");
+    CHECK(t.doc.contents() == "|  |  |  |  |\n| --- | --- | --- | --- |\n|  |  |  |  |");
+    keys(t, "\030u");
+    CHECK(t.doc.contents() == "|");
+    keys(t, "\t\007");
+    CHECK(t.doc.contents() == "|");
+
+    Editor c;
+    c.resize(80, 12);
+    keys(c, "  ```py\t");
+    CHECK(c.doc.contents() == "  ```py");
+    CHECK(c.draw().find("python") != SV::npos);
+    keys(c, "\r");
+    CHECK(c.doc.contents() == "  ```python\n  \n  ```");
+    CHECK(c.doc.cursor == Pos{1,2});
+    keys(c, "|\t");
+    CHECK(!c.ui.insert.active() && c.doc[1].text == "  |\t");
+    keys(c, "\030u\030u\030u");
+    CHECK(c.doc.contents() == "  ```py");
+    keys(c, "\t\025zig\r");
+    CHECK(c.doc[0].text == "  ```zig");
+    keys(c, "\020\005\t\025cpp\r");
+    CHECK(c.doc.contents() == "  ```cpp\n  \n  ```");
+
+    Editor other;
+    other.resize(20, 5);
+    keys(other, "abc\002\030i\016\rsw");
+    for (int w : {80, 18, 5, 1}) {
+        other.resize(w, 4);
+        CHECK(!other.draw().empty());
+    }
+    keys(other, "\r");
+    CHECK(other.doc.contents() == "abc\n```swift\n\n```");
+    CHECK(other.doc.cursor == Pos{2,0});
+    keys(other, "\030u");
+    CHECK(other.doc.contents() == "abc" && other.doc.cursor == Pos{0,2});
+    keys(other, "\t");
+    CHECK(other.doc.contents() == "ab\tc");
+    keys(other, "\030h~~~~sh\t\r");
+    CHECK(other.doc.contents() == "~~~~sh\n\n~~~~");
+
+    Editor mid;
+    mid.resize(80, 15);
+    mid.doc = Document("\n本文\n```sh\necho ok\n```");
+    keys(mid, "```py\t\r");
+    CHECK(mid.doc.contents() == "```python\n\n```\n本文\n```sh\necho ok\n```");
+    CHECK(mid.doc.cursor == Pos{1,0} && !mid.doc[3].in.marker);
+    keys(mid, "\020");
+    choose(mid, "言語を変更");
+    keys(mid, "\025js\r\t\025cpp\r");
+    CHECK(mid.doc.contents() == "```cpp\n\n```\n本文\n```sh\necho ok\n```");
+
+    Editor adjacent;
+    adjacent.resize(80, 15);
+    adjacent.doc = Document("a | b\n\n| A | B |\n|---|---|");
+    keys(adjacent, "\016\030i\r\r");
+    CHECK(adjacent.doc.cursor == Pos{2,2});
+    CHECK(tableRange(adjacent.doc, 2).align.size() == 3);
+    CHECK(tableRange(adjacent.doc, 7).align.size() == 2);
+    keys(adjacent, "\030u");
+    CHECK(adjacent.doc.contents() == "a | b\n\n| A | B |\n|---|---|");
+}
+
+static void questionTests() {
+    Editor e;
+    e.resize(90, 24);
+    const string source = "非選択\r\n予定は**延期**\r\n次の日曜の朝\r\n末尾";
+    e.doc = Document(source);
+    const Pos from{1,0}, to{2,static_cast<size_t>(string("次の日曜").size())};
+    e.doc.cursor = from;
+    e.doc.mark = to; // reversed selection, partial final line
+    keys(e,"\030i");
+    CHECK(e.requesting() && e.ui.question && e.ui.question->visible);
+    auto& q = *e.ui.question;
+    CHECK(q.quote == "予定は**延期**\n次の日曜");
+    auto frame = e.draw();
+    CHECK(frame.find("非選択") == SV::npos && frame.find("末尾") == SV::npos);
+    CHECK(frame.find("予定は**延期**") != SV::npos);
+    q.stage = Question::Stage::Compose;
+    q.models = {"one", "two"};
+    keys(e,"\r");
+    CHECK(!e.requesting() && !q.notice.empty());
+    keys(e,"\t");
+    CHECK(q.selected == 1);
+    keys(e,"\033[Zいつ？\002\006\n\033[200~改行\r\n👩‍💻\033[201~\177");
+    CHECK(q.selected == 0 && q.draft.contents() == "いつ？\n改行\n");
+    keys(e,"\030u");
+    CHECK(q.draft.contents() == "いつ？\n改行\n👩‍💻");
+    keys(e,"\r");
+    CHECK(q.stage == Question::Stage::Streaming);
+    CHECK(e.doc.contents() == source && e.doc.mark == to && e.doc.cursor == from && !e.doc.dirty());
+    q.answer = "回答**例**\n";
+    for (int j=0; j<50; ++j) q.answer += "行 " + std::to_string(j) + "\n";
+    q.stage = Question::Stage::Answer;
+    CHECK(e.draw().find("行 49") != SV::npos);
+    keys(e,"\033<");
+    CHECK(e.draw().find("回答") != SV::npos && q.offset == 0);
+    keys(e,"\r");
+    CHECK(q.composing() && q.draft.contents().starts_with("いつ？"));
+    for (int w : {90, 18, 2, 1}) {
+        e.resize(w, 4);
+        CHECK(!e.draw().empty());
+    }
+    keys(e,"\007");
+    CHECK(!e.ui.question && e.doc.cursor == from && e.doc.mark == to && !e.doc.undo());
+
+    // Point in a structured block always wins, even when there is a region.
+    e.resize(80,24);
+    e.doc = Document("| A | B |\n|---|---|\n| x | y |\n\n```sh\n| raw |\n```\nend");
+    for (size_t i : {0,1,2,4,5,6}) {
+        e.doc.cursor = {i,1};
+        e.doc.mark = {i,0};
+        keys(e,"\030i");
+        CHECK(!e.requesting() && !e.ui.question);
+        CHECK(e.ui.insert.commandMenu());
+        CHECK(e.ui.insert.title().starts_with(i < 3 ? "表" : "コードブロック"));
+        keys(e,"\007");
+        CHECK(e.doc.mark == Pos{i,0} && !e.doc.dirty());
+    }
+    e.doc.mark = e.doc.cursor = {7,0};
+    keys(e,"\030i");
+    CHECK(e.ui.insert.active() && !e.ui.question);
+    keys(e,"\007\030 \005\030i");
+    CHECK(e.ui.question && e.ui.question->quote == "end");
+    keys(e,"\007");
+    CHECK(!e.requesting() && !e.doc.dirty());
+}
+
+static void frameTests() {
+    Editor e;
+    e.resize(80,24);
+    e.doc.insert("# 見出し\n**原文**\n別の行");
+    e.doc.cursor = {};
+    auto first = e.draw();
+    CHECK(first.find("# 見出し") != SV::npos && first.find("**原文**") == SV::npos);
+    keys(e, "\016");
+    auto delta = e.draw();
+    CHECK(delta.find("# 見出し") == SV::npos && delta.find("見出し") != SV::npos);
+    CHECK(delta.find("**原文**") != SV::npos && delta.find("別の行") == SV::npos);
+    keys(e, "\006");
+    delta = e.draw();
+    CHECK(delta.find("原文") == SV::npos && delta.find("見出し") == SV::npos);
+    CHECK(e.draw().size() < 64);
+    e.doc.insert("\033]52;c;hidden\a\nxx");
+    CHECK(e.draw().find("\033]52;") == SV::npos);
+    for (int w : {120, 80, 31, 16, 8, 1}) {
+        e.resize(w, 5);
+        keys(e, "\033>\026");
+        CHECK(!e.draw().empty());
+        keys(e, "\023原");
+        CHECK(!e.draw().empty());
+        keys(e, "\007\033<\030h");
+        CHECK(!e.draw().empty());
+        keys(e, "\007");
+    }
+    // Content and cursor must survive OSC background reports and repaints.
+    e.resize(90, 25);
+    Pos p = e.doc.cursor;
+    keys(e, "\033]11;rgb:ffff/ffff/ffff\a");
+    CHECK(e.draw().find("48;2;232;244;243") != SV::npos);
+    CHECK(e.doc.cursor == p);
+}
+
+static void bench() {
+    using Clock = std::chrono::steady_clock;
+    using Micros = std::chrono::duration<double, std::micro>;
+    string sample;
+    for (int i = 0; i < 100000; ++i) sample += "- **記録** 海を歩く 1234.\n";
+    Editor e;
+    auto t = Clock::now();
+    e.doc = Document(sample);
+    e.resize(100, 32);
+    auto out = e.draw();
+    std::printf("%zu bytes, %zu lines, load + initial frame %.2f ms (%zu output bytes)\n",
+        sample.size(), e.doc.size(), Micros(Clock::now() - t).count()/1000, out.size());
+    auto measure = [&](const char* name, Key a, Key b, int count) {
+        std::vector<double> samples;
+        size_t total = 0;
+        for (int i = 0; i < count; ++i) {
+            auto start = Clock::now();
+            e.key(i % 2 ? b : a);
+            total += e.draw().size();
+            samples.push_back(Micros(Clock::now() - start).count());
+        }
+        std::sort(samples.begin(), samples.end());
+        std::printf("%-16s median %7.1f us   p95 %7.1f us   %.0f bytes/frame   n=%d\n",
+            name, samples[count/2], samples[count*95/100], static_cast<double>(total)/count, count);
+    };
+    measure("move sideways", {Right}, {Left}, 2000);
+    measure("move vertically", {Down}, {Up}, 2000);
+    measure("type / erase", {Character,"海"}, {127}, 2000);
+    measure("split / join", {'\r'}, {127}, 200);
+    auto load = [&](SV data, Pos at) {
+        e = Editor();
+        e.doc = Document(data);
+        e.doc.cursor = at;
+        e.resize(100,32);
+        e.draw();
+    };
+    string table = "前文\n\n|名称|値|\n|---|---:|\n";
+    for (int i = 0; i < 5000; ++i) table += "|項目|1234|\n";
+    load(table, {});
+    measure("before 5k table", {Character,"海"}, {127}, 100);
+    load(table, {8,1});
+    measure("within 5k table", {Character,"海"}, {127}, 100);
+    string paragraph;
+    for (int i = 0; i < 1000; ++i) paragraph += "海の見える丘を歩いた";
+    load(paragraph, {0,15000});
+    measure("10k chars/line", {Character,"海"}, {127}, 100);
+    struct rusage rss{};
+    getrusage(RUSAGE_SELF, &rss);
+    std::printf("peak RSS %.1f MiB (includes test data)\n", rss.ru_maxrss / (1024.0 * 1024));
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && SV(argv[1]) == "--bench") { bench(); return 0; }
+    textTests();
+    documentTests();
+    randomEdits();
+    markdownTests();
+    inputTests();
+    insertTests();
+    tableCommandTests();
+    codeCommandTests();
+    questionTests();
+    frameTests();
+    std::puts("OK  Unicode, document, random edits/undo/redo, Markdown, keys, insertion, table and code editing, questions, redraw");
+}

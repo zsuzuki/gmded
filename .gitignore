@@ -1,0 +1,4 @@
+/build/
+/gmded
+.DS_Store
+*.dSYM
