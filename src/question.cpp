@@ -17,7 +17,11 @@ void Editor::context(bool insertOnly) {
         ui.message = "oMLX に問い合わせ中です。C-x q で表示できます";
         return;
     }
-    ui.question = std::make_unique<Question>(a == b ? line.text : doc.slice(a, b));
+    if (a == b) {
+        a = {i, 0};
+        b = {i, line.text.size()};
+    }
+    ui.question = std::make_unique<Question>(doc, a, b);
     ui.question->draft.wrap = doc.wrap;
 }
 
@@ -31,11 +35,21 @@ bool Editor::advanceQuestion() {
 void Editor::questionKey(const Key& k) {
     auto& q = *ui.question;
     int c = k.code;
+    using Apply = Question::Apply;
+    if (q.apply != Apply::None) {
+        if (c == '\r' || c == '\n') applyAnswer();
+        else if (c == Up || c == Down || c == ctrl('p') || c == ctrl('n') || c == '\t' || c == BackTab)
+            q.apply = q.apply == Apply::Below ? Apply::Replace : Apply::Below;
+        return;
+    }
     if (q.prefix) {
         q.prefix = false;
         if (c == 'q') {
             q.visible = false;
             doc.mark.reset();
+        } else if (c == 'i' && q.stage == Question::Stage::Answer) {
+            if (q.answer.find_first_not_of(" \t\r\n") == SV::npos) q.notice = "反映できる回答がありません";
+            else q.apply = Apply::Below;
         } else if (q.composing() && c == 'u') q.draft.undo();
         else if (q.composing() && c == 'r') q.draft.redo();
         return;
@@ -47,6 +61,36 @@ void Editor::questionKey(const Key& k) {
         return;
     }
     q.key(k, killBuffer.text);
+}
+
+void Editor::applyAnswer() {
+    auto& q = *ui.question;
+    const bool replace = q.apply == Question::Apply::Replace;
+    q.apply = Question::Apply::None;
+    auto range = doc.resolve(q.source);
+    if (!range || q.draft.normalize(doc.slice(range->first, range->second)) != q.quote) {
+        q.notice = "引用箇所が変わったため反映できません。M-w でコピーできます";
+        return;
+    }
+    auto [a, b] = *range;
+    // A selection ending at column zero includes the preceding line break.
+    // Keep that separator so the next paragraph cannot join the answer.
+    if (b.line > a.line && b.byte == 0) b = {b.line - 1, doc[b.line - 1].text.size()};
+    auto text = doc.normalize(q.answer);
+    if (replace) {
+        const auto& line = doc[b.line];
+        const auto newline = doc.normalize("\n");
+        if (b.byte == line.text.size() && !line.eol.empty() && text.ends_with(newline))
+            text.resize(text.size() - newline.size());
+        doc.edit(a, b, std::move(text), false, a);
+    } else {
+        doc.insertLines(b.line + 1, std::move(text));
+    }
+    q.notice.clear();
+    q.visible = false;
+    view.recenter();
+    ui.message = replace ? "引用部分を回答で置き換えました。C-x u で元に戻す"
+                         : "引用の下に回答を挿入しました。C-x u で元に戻す";
 }
 
 void Question::submit() {
@@ -63,12 +107,14 @@ void Question::submit() {
 }
 
 SV Question::controls() const {
+    if (apply != Apply::None) return "↑ ↓ / C-p C-n 選択   Enter 確定   C-g 戻る";
+    if (prefix && stage == Stage::Answer) return "C-x   i 本文に反映   q 本文へ   C-g 閉じる";
     if (prefix) return "C-x   q 本文へ   C-g 閉じる";
     if (submitAfterLoad) return "モデル確認後に送信   C-g 中止";
     if (composing()) return "Enter 送信   C-j 改行   Tab モデル   C-x q 本文へ   C-g 閉じる";
     if (stage == Stage::Failed) return "Enter 再編集   C-r モデル再読込   C-g 閉じる";
     if (stage == Stage::Streaming) return "生成中   ↑ ↓ スクロール   C-x q 本文へ   C-g 中止";
-    return "↑ ↓ スクロール   M-w コピー   Enter 再編集   C-x q 本文へ   C-g 閉じる";
+    return "C-x i 本文に反映  M-w コピー  Enter 再編集  ↑ ↓ 移動  C-x q 本文へ  C-g 閉じる";
 }
 
 void Question::key(const Key& k, SV yank) {

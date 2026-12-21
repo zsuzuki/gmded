@@ -12,12 +12,14 @@ enum Style : int {
 };
 
 struct Rich {
-    struct Span { size_t byte; int style; };
+    // The source range lets a click on a rendered glyph find its Markdown.
+    struct Span { size_t byte; int style; size_t source, length; };
     std::string text;
     std::vector<Span> spans;
     int background = 0;
-    void add(SV part, int style = Body);
+    void add(SV part, int style = Body, size_t source = SV::npos, size_t length = SV::npos);
     void add(const Rich& other);
+    size_t displayByte(size_t source) const;
 };
 
 struct ListMark {

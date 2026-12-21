@@ -4,15 +4,33 @@
 #include <md4c.h>
 
 namespace gmd {
-void Rich::add(SV s, int style) {
+void Rich::add(SV s, int style, size_t source, size_t length) {
     if (s.empty()) return;
-    if (spans.empty() || spans.back().style != style) spans.push_back({text.size(), style});
+    if (source != SV::npos || spans.empty() || spans.back().style != style || spans.back().source != SV::npos)
+        spans.push_back({text.size(), style, source, length == SV::npos ? s.size() : length});
     text += s;
 }
 
 void Rich::add(const Rich& other) {
-    for (auto [start, style] : other.spans) spans.push_back({text.size() + start, style});
+    for (auto span : other.spans) {
+        span.byte += text.size();
+        spans.push_back(span);
+    }
     text += other.text;
+}
+
+size_t Rich::displayByte(size_t source) const {
+    for (size_t k = 0; k < spans.size(); ++k) {
+        const auto& s = spans[k];
+        if (s.source == SV::npos || !s.length) continue;
+        if (source <= s.source) return s.byte;
+        if (source <= s.source + s.length) {
+            size_t next = k + 1 < spans.size() ? spans[k+1].byte : text.size();
+            if (source == s.source + s.length) return next;
+            return next - s.byte == s.length ? s.byte + source - s.source : s.byte;
+        }
+    }
+    return text.size();
 }
 
 namespace {
@@ -27,6 +45,8 @@ int color(int base, int ink) { return (base & ~255) | ink; }
 struct Inline {
     Rich& result;
     std::vector<int> styles;
+    SV input;
+    size_t offset;
     size_t skip = 2;
     static int block(MD_BLOCKTYPE, void*, void*) { return 0; }
     static int enter(MD_SPANTYPE type, void*, void* data) {
@@ -60,6 +80,12 @@ struct Inline {
         auto skip = std::min(part.size(), ctx.skip);
         ctx.skip -= skip;
         part.remove_prefix(skip);
+        if (part.empty()) return 0;
+        // MD4C points into the prefixed paragraph for source text. Synthesized
+        // content (e.g. normalized spaces) can live outside that buffer.
+        size_t relative = reinterpret_cast<uintptr_t>(part.data()) - reinterpret_cast<uintptr_t>(ctx.input.data());
+        size_t source = relative < ctx.input.size() ? ctx.offset + relative : SV::npos;
+        const size_t length = part.size();
         if (type == MD_TEXT_ENTITY) {
             if (part == "&amp;") part = "&";
             else if (part == "&lt;") part = "<";
@@ -67,14 +93,14 @@ struct Inline {
             else if (part == "&quot;") part = "\"";
             else if (part == "&#39;") part = "'";
         }
-        ctx.result.add(part, ctx.styles.back());
+        ctx.result.add(part, ctx.styles.back(), source, length);
         return 0;
     }
 };
 
-void inlineText(Rich& out, SV src, int base) {
+void inlineText(Rich& out, SV src, int base, size_t offset = 0) {
     if (src.find_first_of("*_~[`<\\&:") == SV::npos) {
-        out.add(src, base);
+        out.add(src, base, offset);
         return;
     }
     // Keep block syntax and line positions under the editor's control.
@@ -85,8 +111,8 @@ void inlineText(Rich& out, SV src, int base) {
     std::string paragraph = "x ";
     paragraph += src;
     Rich temp;
-    Inline ctx{temp, {base}};
-    if (md_parse(paragraph.data(), paragraph.size(), &parser, &ctx)) out.add(src, base);
+    Inline ctx{temp, {base}, SV(paragraph).substr(2), offset};
+    if (md_parse(paragraph.data(), paragraph.size(), &parser, &ctx)) out.add(src, base, offset);
     else out.add(temp);
 }
 
@@ -237,7 +263,8 @@ const Markdown::Table* Markdown::findTable(const Document& doc, size_t i) {
 
 Rich Markdown::tableRow(const Document& doc, size_t i, const Table& t) {
     Rich r;
-    auto row = cells(doc[i].text);
+    const SV src = doc[i].text;
+    auto row = tableCells(src);
     int total = 1;
     for (auto w : t.widths) total += 3 + w;
     if (i == t.start + 1) {
@@ -245,7 +272,7 @@ Rich Markdown::tableRow(const Document& doc, size_t i, const Table& t) {
         else {
             r.add("├", Faint);
             for (size_t j = 0; j < t.widths.size(); ++j) {
-                r.add(rule(t.widths[j] + 2), Faint);
+                r.add(rule(t.widths[j] + 2), Faint, row[j].data() - src.data(), row[j].size());
                 r.add(j + 1 == t.widths.size() ? "┤" : "┼", Faint);
             }
         }
@@ -254,13 +281,17 @@ Rich Markdown::tableRow(const Document& doc, size_t i, const Table& t) {
     r.add("│", Faint);
     for (size_t j = 0; j < std::max(t.widths.size(), row.size()); ++j) {
         Rich v;
-        if (j < row.size()) inlineText(v, row[j], i == t.start ? Bold | Teal : Body);
+        SV cell = j < row.size() ? trim(row[j]) : SV{};
+        size_t offset = src.size();
+        if (!cell.empty()) offset = cell.data() - src.data();
+        else if (j < row.size()) offset = row[j].data() - src.data() + std::min<size_t>(1, row[j].size());
+        inlineText(v, cell, i == t.start ? Bold | Teal : Body, offset);
         int pad = j < t.widths.size() && total <= doc.wrap ? std::max(0, t.widths[j] - width(v.text)) : 0;
         char align = j < t.align.size() ? t.align[j] : 'l';
         int before = align == 'r' ? pad : align == 'c' ? pad / 2 : 0;
-        r.add(std::string(1 + before, ' '));
+        r.add(std::string(1 + before, ' '), Body, offset, 0);
         r.add(v);
-        r.add(std::string(1 + pad - before, ' '));
+        r.add(std::string(1 + pad - before, ' '), Body, offset + cell.size(), 0);
         r.add("│", Faint);
     }
     return r;
@@ -275,13 +306,17 @@ Rich Markdown::render(const Document& doc, size_t i) {
         if (!line.in.marker) {
             r.add("╭─", Faint);
             auto lang = trim(trim(s).substr(line.out.count));
-            if (!lang.empty()) r.add(" " + std::string(lang) + " ", Teal | Bold);
+            if (!lang.empty()) {
+                r.add(" ", Teal | Bold);
+                r.add(lang, Teal | Bold, lang.data() - s.data());
+                r.add(" ", Teal | Bold);
+            }
             r.add(rule(doc.wrap - width(r.text)), Faint);
         } else if (!line.out.marker) {
             r.add("╰" + rule(doc.wrap - 1), Faint);
         } else {
             r.add("│ ", Faint);
-            r.add(s, Bright);
+            r.add(s, Bright, 0);
         }
         return r;
     }
@@ -291,7 +326,7 @@ Rich Markdown::render(const Document& doc, size_t i) {
     while (!s.empty()) {
         auto lead = s.find_first_not_of(' ');
         if (lead > 3 || s[lead] != '>') break;
-        r.add("│ ", Teal);
+        r.add("│ ", Teal, s.data() - line.text.data() + lead, 1);
         s.remove_prefix(lead + 1);
         if (s.starts_with(' ')) s.remove_prefix(1);
         base = Muted | Italic;
@@ -301,19 +336,20 @@ Rich Markdown::render(const Document& doc, size_t i) {
         return r;
     }
     if (auto m = listMark(s)) {
-        r.add(s.substr(0, m->indent));
+        const size_t offset = s.data() - line.text.data();
+        r.add(s.substr(0, m->indent), Body, offset);
         if (m->ordered) {
             size_t end = s.find_first_of(" \t", m->indent);
-            r.add(s.substr(m->indent, end - m->indent + 1), Teal | Bold);
+            r.add(s.substr(m->indent, end - m->indent + 1), Teal | Bold, offset + m->indent);
         }
         if (m->box) {
             bool done = s[*m->box] != ' ';
-            r.add(done ? "✓ " : "□ ", done ? Green | Bold : Gold);
+            r.add(done ? "✓ " : "□ ", done ? Green | Bold : Gold, offset + *m->box, 1);
             if (done) base = Muted;
-        } else if (!m->ordered) r.add(m->indent ? "◦ " : "• ", Teal);
+        } else if (!m->ordered) r.add(m->indent ? "◦ " : "• ", Teal, offset + m->indent, 1);
         s.remove_prefix(m->body);
     } else if (s.starts_with("    ") || s.starts_with('\t')) {
-        r.add(s, Peach);
+        r.add(s, Peach, s.data() - line.text.data());
         return r;
     }
 
@@ -328,7 +364,7 @@ Rich Markdown::render(const Document& doc, size_t i) {
         if (last == SV::npos) s = {};
         else if (s[last] == ' ' || s[last] == '\t') s = trim(s.substr(0, last));
     }
-    inlineText(r, s, base);
+    if (!s.empty()) inlineText(r, s, base, s.data() - line.text.data());
     return r;
 }
 }

@@ -248,7 +248,8 @@ struct Question::Transfer {
     }
 };
 
-Question::Question(string selection) : quote(draft.normalize(selection)) {}
+Question::Question(const Document& doc, Pos start, Pos end)
+    : source(doc.saveRegion(start, end)), quote(draft.normalize(doc.slice(start, end))) {}
 Question::~Question() = default;
 
 bool Question::advance() {

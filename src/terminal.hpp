@@ -9,11 +9,14 @@ constexpr int ctrl(char ch) { return ch & 31; }
 constexpr int meta(int ch) { return 0x100 | ch; }
 enum Special {
     Character = 512, Paste, Up, Down, Left, Right, Home, End, PageUp, PageDown,
-    Delete, BackTab, Help, Light, Dark, Unknown
+    Delete, BackTab, Help, Light, Dark, Unknown,
+    MouseDown, MouseDrag, MouseUp, WheelUp, WheelDown
 };
 struct Key {
     int code;
     std::string text = {};
+    int x = 0, y = 0; // zero-based terminal cells for mouse events
+    bool mouse() const { return code >= MouseDown && code <= WheelDown; }
     bool printable() const { return (code >= 32 && code < 127) || code == Character; }
 };
 

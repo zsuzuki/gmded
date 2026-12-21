@@ -13,7 +13,10 @@ class Question {
     void submit();
 public:
     enum class Stage { Models, Compose, Streaming, Answer, Failed };
+    enum class Apply { None, Below, Replace };
     Stage stage = Stage::Models;
+    Apply apply = Apply::None;
+    Document::SavedRegion source;
     Document draft;
     std::string quote, answer, notice;
     std::vector<std::string> models;
@@ -24,7 +27,7 @@ public:
     int quoteWidth = 0;
     std::vector<std::string> quoteRows;
 
-    explicit Question(std::string selection);
+    Question(const Document& doc, Pos start, Pos end);
     ~Question();
     bool running() const { return stage == Stage::Models || stage == Stage::Streaming; }
     bool composing() const { return stage == Stage::Models || stage == Stage::Compose; }

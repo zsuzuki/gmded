@@ -60,7 +60,8 @@ class Session:
 
     def finish(self, data=QUIT):
         self.send(data)
-        assert b"\x1b[?2004l" in self.read(b"\x1b[?1049l")
+        leaving = self.read(b"\x1b[?1049l")
+        assert all(mode in leaving for mode in (b"\x1b[?2004l", b"\x1b[?1002l", b"\x1b[?1006l"))
         assert self.proc.wait(2) == 0
         assert self.original == termios.tcgetattr(self.slave), "TTY state was not restored"
 
@@ -174,6 +175,47 @@ class Integration(unittest.TestCase):
         self.assertIn("カーソル行".encode(), s.step(b"\x1bOP"))
         self.assertIn(b"\x1b[?25h", s.step(b"\x07"))
         self.assertFalse(select.select([s.master], [], [], .15)[0])
+        s.finish()
+
+    def test_mouse_selection_and_scroll(self):
+        self.path.write_text("abc\n## **海の音**\n" + "\n".join(f"row {n}" for n in range(40)))
+        s = self.session(self.path)
+        self.assertIn(b"\x1b[?1006h", s.initial)
+        self.assertIn(b"\x1b[?1002h", s.initial)
+        self.assertNotIn(b"\x1b[?1003h", s.initial)
+        self.assertIn(b"\x1b[?25l", s.step(b"\x1b[<65;5;4M"))
+        self.assertIn(b"\x1b[?25h", s.step(b"\x1b[<64;5;4M"))
+        s.send(b"\x1b[<0;4;")
+        s.step(b"3M")
+        drag = s.step(b"\x1b[<32;9;3M")
+        self.assertNotIn(b"## **", drag)
+        self.assertIn(b"48;2;56;86;112", drag)
+        self.assertIn(b"## **", s.step(b"\x1b[<0;9;3m"))
+        s.step("波")
+        s.step(SAVE)
+        self.assertEqual(self.path.read_text().splitlines()[1], "## **波**")
+        s.step(b"\x1b[<0;5;2M\x1b[<0;5;2m" + b"X" + SAVE)
+        self.assertEqual(self.path.read_text().splitlines()[0], "aXbc")
+        s.finish()
+
+    def test_mouse_mode_on_suspend_and_resume(self):
+        s = self.session()
+        s.send(b"\x1a")
+        suspended = s.read(b"\x1b[?1049l")
+        self.assertIn(b"\x1b[?1002l", suspended)
+        self.assertIn(b"\x1b[?1006l", suspended)
+        until = time.monotonic() + 2
+        while time.monotonic() < until:
+            pid, status = os.waitpid(s.proc.pid, os.WUNTRACED | os.WNOHANG)
+            if pid and os.WIFSTOPPED(status):
+                break
+            time.sleep(.01)
+        else:
+            self.fail("Editor did not suspend")
+        s.proc.send_signal(signal.SIGCONT)
+        resumed = s.read()
+        self.assertIn(b"\x1b[?1002h", resumed)
+        self.assertIn(b"\x1b[?1006h", resumed)
         s.finish()
 
     def test_insert_blocks_and_navigate_table(self):

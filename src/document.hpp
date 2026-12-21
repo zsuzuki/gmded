@@ -41,6 +41,7 @@ class Document {
     struct Edit {
         Pos start, oldEnd, newEnd, from, to;
         std::string removed, added;
+        uint64_t id = 0;
     };
     std::vector<Edit> history;
     size_t applied = 0;
@@ -83,6 +84,14 @@ public:
     std::string contents() const;
     std::string normalize(SV input) const;
     std::pair<Pos, Pos> region() const;
+    // Resolve a saved region through subsequent edits only when it is needed.
+    struct SavedRegion {
+        Pos start, end;
+        size_t depth;
+        uint64_t editId;
+    };
+    SavedRegion saveRegion(Pos a, Pos b) const;
+    std::optional<std::pair<Pos, Pos>> resolve(SavedRegion region) const;
     const Layout& layout(size_t n) const;
     Stop here() const;
     Pos snap(Pos p) const;
@@ -91,6 +100,7 @@ public:
     Pos vertical(Pos p, int direction, int x) const;
     void edit(Pos start, Pos end, std::string text, bool merge = false,
               std::optional<Pos> destination = {});
+    void insertLines(size_t at, std::string text, size_t byte = 0);
     void insert(std::string text, bool merge = false);
     bool undo();
     bool redo();

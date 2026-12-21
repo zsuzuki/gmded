@@ -117,6 +117,34 @@ std::pair<Pos, Pos> Document::region() const {
     return std::minmax(cursor, other);
 }
 
+Document::SavedRegion Document::saveRegion(Pos a, Pos b) const {
+    return {a, b, applied, applied ? history[applied - 1].id : 0};
+}
+
+std::optional<std::pair<Pos, Pos>> Document::resolve(SavedRegion r) const {
+    // Undo followed by a new edit can discard the branch containing the region.
+    if (r.depth > history.size() || (r.depth && history[r.depth - 1].id != r.editId))
+        return {};
+    auto move = [&](Pos start, Pos before, Pos after) {
+        if (start >= r.end) return true;
+        if (before > r.start) return false; // the edit overlaps the saved text
+        for (Pos* p : {&r.start, &r.end}) {
+            if (p->line == before.line) p->byte = p->byte - before.byte + after.byte;
+            p->line = p->line - before.line + after.line;
+        }
+        return true;
+    };
+    for (size_t i = r.depth; i < applied; ++i) {
+        const auto& e = history[i];
+        if (!move(e.start, e.oldEnd, e.newEnd)) return {};
+    }
+    for (size_t i = r.depth; i > applied; --i) {
+        const auto& e = history[i - 1];
+        if (!move(e.start, e.newEnd, e.oldEnd)) return {};
+    }
+    return std::pair{r.start, r.end};
+}
+
 const Layout& Document::layout(size_t i) const {
     auto& l = lines[i];
     if (cachedId != l.version || cachedWidth != wrap) {
@@ -207,6 +235,7 @@ void Document::edit(Pos a, Pos b, std::string text, bool merge, std::optional<Po
         if (saved && *saved > applied) saved.reset();
     }
     change.newEnd = replace(a, b, change.added);
+    change.id = serial;
     change.to = cursor = snap(destination.value_or(change.newEnd));
     merge = merge && a == b && !destination;
     if (merge && typing && history.back().newEnd == a) {
@@ -214,11 +243,20 @@ void Document::edit(Pos a, Pos b, std::string text, bool merge, std::optional<Po
         last.added += change.added;
         last.newEnd = change.newEnd;
         last.to = cursor;
+        last.id = change.id;
     } else {
         history.push_back(std::move(change));
         ++applied;
     }
     typing = merge;
+}
+
+// Insert before a logical line, including the position past an unterminated EOF.
+void Document::insertLines(size_t at, std::string text, size_t byte) {
+    Pos pos = at < size() ? Pos{at, 0} : end();
+    if (at == size()) text.insert(0, newline);
+    else if (!text.ends_with(newline)) text += newline;
+    edit(pos, pos, std::move(text), false, Pos{at, byte});
 }
 
 void Document::insert(std::string text, bool merge) {

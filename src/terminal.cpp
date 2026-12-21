@@ -12,6 +12,29 @@
 
 namespace gmd {
 namespace {
+// SGR mouse reports use one-based cell coordinates. Ignore non-left buttons
+// and modified clicks, leaving Shift selection to the terminal.
+Key mouseReport(SV s) {
+    const char final = s.back();
+    if (final != 'M' && final != 'm') return {Unknown};
+    s.remove_prefix(1);
+    int button, x, y;
+    for (int* part : {&button, &x, &y}) {
+        const char* end = s.data() + s.size();
+        auto result = std::from_chars(s.data(), end, *part);
+        if (result.ec != std::errc{} || result.ptr == end || *part < 0 ||
+            *result.ptr != (part == &y ? final : ';')) return {Unknown};
+        s.remove_prefix(result.ptr - s.data() + 1);
+    }
+    if (!s.empty() || !x || !y) return {Unknown};
+    int code = Unknown;
+    if (button == 0) code = final == 'm' ? MouseUp : MouseDown;
+    else if (final == 'M' && button == 32) code = MouseDrag;
+    else if (final == 'M' && button == 64) code = WheelUp;
+    else if (final == 'M' && button == 65) code = WheelDown;
+    return {code, {}, x-1, y-1};
+}
+
 int sequence(SV s) {
     if (s == "A") return Up;
     if (s == "B") return Down;
@@ -89,7 +112,8 @@ std::vector<Key> Decoder::feed(SV input) {
                 if (end == pending.size() && end - pos < 128) break;
                 if (end == pending.size()) { pos = end; break; }
                 auto s = SV(pending).substr(pos + 2, end - pos - 1);
-                if (s == "200~") pasting = true;
+                if (next == '[' && s.starts_with('<')) events.push_back(mouseReport(s));
+                else if (s == "200~") pasting = true;
                 else events.push_back({sequence(s)});
                 pos = end + 1;
             } else if (next == ']') {
@@ -151,12 +175,12 @@ void Terminal::enter() {
     raw.c_cc[VTIME] = 0;
     if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) < 0) fail("tcsetattr");
     active = true;
-    send("\033[?1049h\033[?7l\033[?2004h\033[6 q\033]11;?\033\\");
+    send("\033[?1049h\033[?7l\033[?2004h\033[?1006h\033[?1002h\033[6 q\033]11;?\033\\");
 }
 
 void Terminal::leave() noexcept {
     if (!active) return;
-    try { send("\033[?2026l\033[0m\033[0 q\033[?25h\033[?2004l\033[?7h\033[?1049l"); } catch (...) {}
+    try { send("\033[?2026l\033[0m\033[0 q\033[?25h\033[?1002l\033[?1006l\033[?2004l\033[?7h\033[?1049l"); } catch (...) {}
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &original);
     active = false;
 }

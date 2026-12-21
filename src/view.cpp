@@ -14,6 +14,8 @@ void View::resize(Document& doc, int columns, int height) {
     margin = rows >= 12 ? 1 : 0;
     left = cols >= 16 ? std::max(3, (cols - 96) / 2) : 0;
     doc.wrap = std::max(1, cols - std::max(1, 2 * left));
+    displayed.clear();
+    followCursor();
     invalidate();
 }
 
@@ -48,7 +50,8 @@ string View::sgr(int style) const {
     return s + "m";
 }
 
-std::vector<string> View::paint(const Rich& r, const Layout& l, int span, int inset, bool active) const {
+std::vector<string> View::paint(const Rich& r, const Layout& l, int span, int inset, bool active,
+                                std::pair<size_t, size_t> highlight) const {
     std::vector<string> result;
     size_t i = 0, run = 0;
     for (int row = 0; row < l.rows(); ++row) {
@@ -62,6 +65,7 @@ std::vector<string> View::paint(const Rich& r, const Layout& l, int span, int in
             auto& st = l.stops[i];
             while (run + 1 < r.spans.size() && r.spans[run + 1].byte <= st.byte) ++run;
             int style = r.spans[run].style | r.background;
+            if (st.byte < highlight.second && st.byte >= highlight.first) style |= Selected;
             if (style != last) {
                 s += sgr(style);
                 last = style;
@@ -82,14 +86,16 @@ std::vector<string> View::paint(const Rich& r, const Layout& l, int span, int in
 
 const std::vector<string>& View::line(const Document& d, const UI& ui, size_t i) {
     const auto& item = d[i];
-    const bool active = i == d.cursor.line;
+    auto& c = cache[item.version];
+    // Keep the line breaks and hidden markup still under the pointer until release.
+    const bool frozen = dragging && !c.rows.empty();
+    const bool active = frozen ? c.active : i == d.cursor.line;
     auto [a, b] = ui.match.value_or(d.region());
     std::optional<std::pair<size_t, size_t>> highlight;
     if (a < b && i >= a.line && (i < b.line || (i == b.line && b.byte)))
         highlight = {i == a.line ? a.byte : 0, i == b.line ? b.byte : item.text.size()};
-    const bool raw = active || highlight;
+    const bool raw = frozen ? c.raw : active || highlight;
     const auto tableRevision = !raw && item.text.find('|') != SV::npos ? markdown.tableVersion(d, i) : 0;
-    auto& c = cache[item.version];
     c.frame = frame;
     if (!c.rows.empty() && c.tableRevision == tableRevision && c.raw == raw &&
         c.highlight == highlight && c.active == active)
@@ -98,22 +104,18 @@ const std::vector<string>& View::line(const Document& d, const UI& ui, size_t i)
     c.raw = raw;
     c.active = active;
     c.highlight = highlight;
+    auto range = highlight.value_or(std::pair<size_t, size_t>{});
     if (raw) {
         Rich r;
         r.background = active ? Active : 0;
-        SV s(item.text);
-        if (highlight) {
-            const auto [start, end] = *highlight;
-            r.add(s.substr(0, start), Bright);
-            r.add(s.substr(start, end - start), Bright | Selected);
-            r.add(s.substr(end), Bright);
-        } else r.add(s, Bright);
-        c.rows = paint(r, d.layout(i), d.wrap, left, active);
+        r.add(item.text, Bright);
+        c.rows = paint(r, d.layout(i), d.wrap, left, active, range);
     } else {
         Rich r = markdown.render(d, i);
         Layout layout;
         layout.reset(r.text, d.wrap);
-        c.rows = paint(r, layout, d.wrap, left);
+        if (highlight) range = {r.displayByte(range.first), r.displayByte(range.second)};
+        c.rows = paint(r, layout, d.wrap, left, false, range);
     }
     return c.rows;
 }
@@ -125,12 +127,12 @@ void View::documentPage(std::vector<string>& screen, const Document& d, const UI
     auto height = [&](size_t i) { return static_cast<int>(line(d, ui, i).size()); };
     bool above = current < top.line || (current == top.line && cursor.row < top.row);
     int y = cursor.row;
-    if (!above) {
+    if (!scrolling && !above) {
         top.row = std::min(top.row, height(top.line) - 1);
         y -= top.row;
         for (size_t i = top.line; i < current && y < h; ++i) y += height(i);
     }
-    if (center || above || y >= h) {
+    if (!scrolling && (center || above || y >= h)) {
         int goal = center ? h / 2 : above ? 0 : h - 1;
         top = {current, cursor.row};
         y = 0;
@@ -143,13 +145,22 @@ void View::documentPage(std::vector<string>& screen, const Document& d, const UI
         center = false;
     }
     cx = std::min(cols - 1, left + cursor.x);
-    cy = margin + y;
+    cursorVisible = false;
+    displayed.clear();
     int target = margin;
     for (size_t i = top.line; i < d.size() && target < rows - 1; ++i) {
         const auto& rendered = line(d, ui, i);
-        for (size_t j = i == top.line ? top.row : 0; j < rendered.size() && target < rows - 1; ++j)
+        const bool raw = cache.at(d[i].version).raw;
+        for (size_t j = i == top.line ? top.row : 0; j < rendered.size() && target < rows - 1; ++j) {
+            if (i == current && static_cast<int>(j) == cursor.row) {
+                cy = target;
+                cursorVisible = !dragging;
+            }
+            displayed.push_back({{i, static_cast<int>(j)}, raw});
             screen[target++] = rendered[j];
+        }
     }
+    if (!displayed.empty()) bottom = displayed.back().at;
     std::erase_if(cache, [&](const auto& v) { return v.second.frame + 2 < frame; });
 }
 
@@ -220,10 +231,15 @@ void View::insertPopup(std::vector<string>& screen, const InsertMenu& menu) cons
     bool above = below < desired && cy > below;
     int height = std::min(desired, above ? cy : below);
     int firstY = above ? cy - height : cy + 1;
+    popup(screen, menu.title(), items, menu.selected(), cx, firstY, height);
+}
+
+void View::popup(std::vector<string>& screen, SV heading, const std::vector<string>& items,
+                 int index, int x, int firstY, int height) const {
     int capacity = std::max(1, height - 1);
-    int first = std::clamp(menu.selected() - capacity / 2, 0, n - capacity);
+    int first = std::clamp(index - capacity / 2, 0, static_cast<int>(items.size()) - capacity);
     int w = std::min(cols, 32);
-    int x = std::min(cx, cols - w);
+    x = std::min(x, cols - w);
     auto place = [&](int y, SV value, int ink, bool selected, bool title) {
         Rich r;
         r.background = selected ? Selected : Status;
@@ -234,9 +250,9 @@ void View::insertPopup(std::vector<string>& screen, const InsertMenu& menu) cons
         // Overlay only these cells. The normal line diff restores the text when closed.
         screen[y] += "\033[" + to_string(x + 1) + "G" + paint(r, l, w, 0).front();
     };
-    if (height > 1) place(firstY++, menu.title(), Teal | Bold, false, true);
+    if (height > 1) place(firstY++, heading, Teal | Bold, false, true);
     for (int i = 0; i < capacity; ++i) {
-        bool selected = first + i == menu.selected();
+        bool selected = first + i == index;
         place(firstY + i, items[first + i], selected ? Bright | Bold : Body, selected, false);
     }
 }
@@ -247,8 +263,11 @@ static constexpr std::pair<SV, SV> entries[] = {
         {"C-x C-s / C-x C-w", "保存 / 別名で新規保存"},
         {"C-x C-c / C-g", "終了 / 操作をキャンセル"},
         {"C-x i", "表・コードの操作 / 選択範囲か現在行を引用して oMLX に質問"},
+        {"回答画面で C-x i", "引用の下に回答を挿入 / 引用部分を回答で置き換え"},
         {"C-x I (Shift+i)", "本文の次の行に表・コードブロックを挿入"},
         {"C-x q", "質問画面と本文を切り替え。C-g で質問を閉じる"},
+        {"クリック / ドラッグ", "カーソル移動 / 範囲選択。ホイールでスクロール"},
+        {"ダブル / トリプル", "単語 / 原文1行を選択。Shift + ドラッグは Ghostty の選択"},
         {"Tab / Shift-Tab", "表の次 / 前のセル。最後のセルで Tab を押すと行を追加"},
         {"C-b C-f C-p C-n", "左・右・上・下（矢印キーも使用可）"},
         {"C-a / C-e", "行頭 / 行末"},
@@ -304,7 +323,7 @@ string View::draw(const Document& d, const UI& ui) {
         out += move(0, y) + "\033[2K" + screen[y];
     }
     previous.swap(screen);
-    if (ui.help || (asking && !ui.question->composing())) out += "\033[?25l";
+    if (ui.help || (asking ? !ui.question->composing() : !cursorVisible)) out += "\033[?25l";
     else out += move(cx, cy) + "\033[?25h";
     return out + "\033[?2026l";
 }

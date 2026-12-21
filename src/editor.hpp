@@ -3,6 +3,7 @@
 #include "file.hpp"
 #include "terminal.hpp"
 #include "view.hpp"
+#include <chrono>
 
 namespace gmd {
 class Editor {
@@ -15,6 +16,13 @@ class Editor {
     int desiredX = -1;
     Pos searchOrigin;
     int direction = 1;
+    struct Mouse {
+        std::chrono::steady_clock::time_point time;
+        int x = -1, y = -1, clicks = 0;
+        bool held = false;
+        View::Hit anchor;
+    } mouse;
+    void mouseKey(const Key&);
     void cut(Pos a, Pos b, bool append = false);
     void cancel();
     void prefix(int code);
@@ -25,6 +33,7 @@ class Editor {
     void toggleTask();
     void context(bool insertOnly);
     void questionKey(const Key&);
+    void applyAnswer();
 public:
     Document doc;
     UI ui;

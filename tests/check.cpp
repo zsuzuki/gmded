@@ -83,6 +83,17 @@ static void documentTests() {
     CHECK(join.cursor == join.end());
     CHECK(join.undo() && join.cursor == Pos{0,4});
     CHECK(join.redo() && join.cursor == join.end());
+
+    Document before("abc");
+    before.insert("上の行\n");
+    auto saved = before.saveRegion({1,0}, {1,3});
+    CHECK(before.undo());
+    CHECK(before.resolve(saved) == std::pair{Pos{0,0}, Pos{0,3}});
+    CHECK(before.redo());
+    CHECK(before.resolve(saved) == std::pair{Pos{1,0}, Pos{1,3}});
+    CHECK(before.undo());
+    before.insert("別の行\n");
+    CHECK(!before.resolve(saved)); // same history depth and text, different branch
 }
 
 static void randomEdits() {
@@ -544,6 +555,226 @@ static void questionTests() {
     CHECK(e.doc.contents() == text);
 }
 
+static void answerEditTests() {
+    Editor e;
+    e.resize(86,24);
+    auto answer = [&](SV text) {
+        keys(e,"\030i");
+        CHECK(e.ui.question && e.ui.question->visible);
+        e.ui.question->answer = text;
+        e.ui.question->stage = Question::Stage::Answer;
+    };
+    // A reversed selection ends in the middle of a line. Insertion keeps the suffix in place.
+    const string original = "前【海\r\n空】後\r\n次";
+    e.doc = Document(original);
+    const Pos first{0, string("前【").size()}, last{1, string("空").size()};
+    e.doc.cursor = first;
+    e.doc.mark = last;
+    answer("**波**\n- 風");
+    CHECK(e.ui.question->quote == "海\n空");
+    keys(e,"\030i");
+    auto menu = e.draw();
+    CHECK(menu.find("引用の下に挿入") != SV::npos && menu.find("引用部分を置き換え") != SV::npos);
+    CHECK(!e.doc.dirty() && e.doc.mark == last);
+    keys(e,"\016\007");
+    CHECK(e.ui.question && e.ui.question->visible && e.ui.question->apply == Question::Apply::None);
+    CHECK(e.doc.contents() == original && e.doc.cursor == first && e.doc.mark == last);
+    keys(e,"\030i\r");
+    CHECK(e.doc.contents() == "前【海\r\n空】後\r\n**波**\r\n- 風\r\n次");
+    CHECK(!e.ui.question->visible && e.doc.cursor == Pos{2,0} && !e.doc.mark && e.doc.dirty());
+    keys(e,"\030u");
+    CHECK(e.doc.contents() == original && !e.doc.dirty());
+    keys(e,"\030q\030i\016\r");
+    const string replaced = "前【**波**\r\n- 風】後\r\n次";
+    CHECK(e.doc.contents() == replaced && e.doc.cursor == first);
+    CHECK(e.doc.undo() && e.doc.contents() == original && !e.doc.dirty());
+    CHECK(e.doc.redo() && e.doc.contents() == replaced);
+
+    // The ending line break belongs to the quote, not to the following paragraph.
+    e.doc = Document("最初\n最後\n次の段落");
+    e.doc.mark = {0,0};
+    e.doc.cursor = {2,0};
+    answer("回答\n");
+    keys(e,"\030i\r");
+    CHECK(e.doc.contents() == "最初\n最後\n回答\n次の段落");
+    keys(e,"\030u\030q");
+    e.ui.question->answer = "回答";
+    keys(e,"\030i\t\r");
+    CHECK(e.doc.contents() == "回答\n次の段落");
+
+    // Rebase the original range even when an identical line now occupies its old position.
+    e.doc = Document("同じ\n同じ");
+    e.doc.cursor = e.doc.end();
+    answer("新しい行");
+    keys(e,"\030q\033<追加\r\030q\030i\020\r");
+    CHECK(e.doc.contents() == "追加\n同じ\n新しい行");
+    keys(e,"\030u\030q\030i\r");
+    CHECK(e.doc.contents() == "追加\n同じ\n同じ\n新しい行");
+    CHECK(e.doc.undo() && e.doc.contents() == "追加\n同じ\n同じ");
+
+    e.doc = Document("前abcdef後");
+    e.doc.cursor = {0,4};
+    e.doc.mark = {0,7};
+    answer("X");
+    keys(e,"\030q\001先\030q\030i\016\r");
+    CHECK(e.doc.contents() == "先前aXef後");
+    keys(e,"\030u\001\006\006\006\006!\030q\030i\016\r");
+    CHECK(e.doc.contents() == "先前ab!cdef後");
+    CHECK(e.ui.question->visible && e.ui.question->notice.find("反映できません") != SV::npos);
+    keys(e,"\030q\030u\030q\030i\016\r");
+    CHECK(e.doc.contents() == "先前aXef後");
+
+    // Never edit from a partial or failed answer, even in a tiny terminal.
+    e.doc = Document("本文\n");
+    answer("途中");
+    for (auto stage : {Question::Stage::Streaming, Question::Stage::Failed}) {
+        e.ui.question->stage = stage;
+        keys(e,"\030i");
+        CHECK(e.ui.question->apply == Question::Apply::None && !e.doc.dirty());
+    }
+    e.ui.question->stage = Question::Stage::Answer;
+    e.ui.question->answer = " \n";
+    keys(e,"\030i");
+    CHECK(e.ui.question->apply == Question::Apply::None && !e.doc.dirty());
+    e.ui.question->answer = "完成\n";
+    keys(e,"\030i");
+    for (int n : {1,2,3,30}) {
+        e.resize(n,n);
+        CHECK(!e.draw().empty());
+    }
+    keys(e,"\033[B\r");
+    CHECK(e.doc.contents() == "完成\n");
+}
+
+static void mouseTests() {
+    Decoder decoder;
+    CHECK(decoder.feed("\033[<0;24;").empty());
+    auto events = decoder.feed("3M\033[<32;32;4M\033[<0;32;4m\033[<64;8;7M\033[<65;8;7Mz");
+    CHECK(events.size() == 6 && events[0].code == MouseDown && events[0].x == 23 && events[0].y == 2);
+    CHECK(events[1].code == MouseDrag && events[2].code == MouseUp);
+    CHECK(events[3].code == WheelUp && events[4].code == WheelDown && events[5].text == "z");
+    events = decoder.feed("\033[<4;2;3M\033[<2;2;3M\033[<0;0;3M\033[<0;999999999999;1M\033[<;3M");
+    CHECK(events.size() == 5);
+    for (const auto& k : events) CHECK(k.code == Unknown);
+    events = decoder.feed("\033[200~\033[<0;4;2M\033[201~");
+    CHECK(events.size() == 1 && events.front().code == Paste && events.front().text == "\033[<0;4;2M");
+
+    Editor e;
+    auto load = [&](SV text, int w=80, int h=24) {
+        e = Editor();
+        e.doc = Document(text);
+        e.resize(w,h);
+        e.draw();
+    };
+    // Coordinates relative to the text area, not the terminal margins.
+    auto mouse = [&](int code, int x, int y) {
+        e.key({code, {}, x+3, y+1});
+        return e.draw();
+    };
+    auto click = [&](int x, int y) { mouse(MouseDown,x,y); mouse(MouseUp,x,y); };
+    auto selection = [&] { auto [a,b] = e.doc.region(); return e.doc.slice(a,b); };
+    const string line = "## **alpha** [東京](https://example.org) &amp; 海";
+    load("intro\n" + line);
+    click(1,1);
+    CHECK(e.doc.cursor == Pos{1,6} && !e.doc.mark);
+    click(1,1); // the raw heading is now displayed beneath the pointer
+    CHECK(selection() == "alpha");
+    click(1,1);
+    CHECK(selection() == line);
+    CHECK(!e.doc.dirty() && !e.doc.undo());
+
+    load("intro\n" + line);
+    mouse(MouseDown,6,1);
+    auto frame = mouse(MouseDrag,9,1);
+    CHECK(frame.find("48;2;56;86;112") != SV::npos && frame.find("https://") == SV::npos);
+    mouse(MouseUp,9,1);
+    CHECK(selection() == "東京");
+    keys(e,"\030i");
+    CHECK(e.ui.question && e.ui.question->quote == "東京");
+    keys(e,"\007");
+    CHECK(selection() == "東京");
+    load("intro\n" + line);
+    click(13,1);
+    CHECK(e.doc.cursor == Pos{1,line.find("海")});
+    load("intro\n" + line);
+    mouse(MouseDown,11,1);
+    mouse(MouseUp,14,1);
+    CHECK(selection() == "&amp; 海");
+
+    load("aが👩‍💻b\n1234");
+    mouse(MouseDown,4,0);
+    mouse(MouseDrag,1,0);
+    mouse(MouseUp,1,0);
+    CHECK(selection() == "が👩‍💻");
+    keys(e,"\033w\005\031");
+    CHECK(e.doc[0].text == "aが👩‍💻bが👩‍💻");
+    load("👩‍💻東京に行く");
+    click(2,0);
+    click(2,0);
+    CHECK(selection() == "東京");
+    load("ab\tcd\nxyz");
+    click(3,0);
+    CHECK(e.doc.cursor == Pos{0,2});
+    mouse(MouseDown,1,0);
+    mouse(MouseUp,1,1);
+    CHECK(selection() == "b\tcd\nxy");
+    keys(e,"!");
+    CHECK(e.doc.contents() == "a!z" && e.doc.undo());
+
+    load("first\n| city | n |\n|---|---:|\n|海|**12**|");
+    click(9,3);
+    CHECK(e.doc.cursor == Pos{3,e.doc[3].text.find("12")});
+    keys(e,"\030i");
+    CHECK(e.ui.insert.title().find("2 列目") != SV::npos);
+    click(0,0);
+    CHECK(e.doc.cursor.line == 3);
+    load("start\n```sh\necho test\n```");
+    click(7,2);
+    CHECK(e.doc.cursor == Pos{2,5});
+    load("start\n> - [x] **hello**");
+    click(5,1);
+    CHECK(e.doc.cursor == Pos{1,e.doc[1].text.find("hello")+1});
+
+    load("0123456789続き\nrow2\nrow3\nrow4\nrow5",16,12);
+    click(1,1);
+    CHECK(e.doc.cursor == Pos{0,10});
+    click(1,1);
+    click(1,1);
+    CHECK(selection() == "0123456789続き");
+    load("0123456789続き\nrow2\nrow3\nrow4\nrow5",16,5);
+    e.doc.mark = Pos{0,1};
+    CHECK(mouse(WheelDown,0,0).find("\033[?25l") != SV::npos);
+    CHECK(e.doc.cursor == Pos{} && selection() == "0");
+    CHECK(e.view.hit(e.doc,3,0,false)->start == Pos{0,10});
+    for (int n=0; n<8; ++n) mouse(WheelDown,0,0);
+    CHECK(e.view.hit(e.doc,3,0,false)->start == Pos{1,0});
+    CHECK(e.view.hit(e.doc,3,3,false)->start == Pos{4,0});
+    mouse(WheelUp,0,0);
+    CHECK(e.view.hit(e.doc,3,0,false)->start == Pos{0,10});
+    keys(e,"\006");
+    CHECK(e.draw().find("\033[?25h") != SV::npos && !e.doc.dirty());
+
+    load("text\n## **0123456789続き**\nnext",16,12);
+    mouse(MouseDown,8,1);
+    mouse(MouseDrag,3,2);
+    mouse(MouseUp,3,2);
+    CHECK(selection() == "89続き");
+    keys(e,"\030i");
+    CHECK(e.ui.question && e.ui.question->quote == "89続き");
+    auto& q = *e.ui.question;
+    q.stage = Question::Stage::Answer;
+    for (int i = 0; i < 30; ++i) q.answer += "回答\n";
+    e.draw();
+    CHECK(q.offset == q.maxOffset && q.offset > 0);
+    mouse(WheelUp,0,0);
+    CHECK(!q.follow && q.offset == q.maxOffset - 1 && selection() == "89続き");
+    mouse(WheelDown,0,0);
+    CHECK(q.follow && q.offset == q.maxOffset);
+    keys(e,"\007\033OP");
+    mouse(WheelDown,0,0);
+    CHECK(e.ui.helpOffset == 1 && !e.doc.dirty());
+}
+
 static void frameTests() {
     Editor e;
     e.resize(80,24);
@@ -641,6 +872,8 @@ int main(int argc, char** argv) {
     tableCommandTests();
     codeCommandTests();
     questionTests();
+    answerEditTests();
+    mouseTests();
     frameTests();
-    std::puts("OK  Unicode, document, random edits/undo/redo, Markdown, keys, insertion, table and code editing, questions, redraw");
+    std::puts("OK  Unicode, document, random edits/undo/redo, Markdown, keys, insertion, table and code editing, questions, mouse, redraw");
 }

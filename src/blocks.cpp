@@ -29,14 +29,6 @@ size_t cellPoint(SV line, size_t column) {
 
 Pos eol(const Document& doc, size_t i) { return {i, doc[i].text.size()}; }
 
-// Insert before a logical line, including the position past an unterminated EOF.
-void insertLines(Document& doc, size_t at, string text, size_t byte = 0) {
-    Pos pos = at < doc.size() ? Pos{at, 0} : doc.end();
-    if (at < doc.size()) text += doc.normalize("\n");
-    else text.insert(0, doc.normalize("\n"));
-    doc.edit(pos, pos, std::move(text), false, Pos{at, byte});
-}
-
 void removeLines(Document& doc, size_t first, size_t end, std::optional<Pos> destination = {}) {
     Pos a{first, 0}, b = doc.end();
     if (end < doc.size()) b = {end, 0};
@@ -47,7 +39,7 @@ void removeLines(Document& doc, size_t first, size_t end, std::optional<Pos> des
 void addRow(Document& doc, size_t at, size_t start, size_t count, size_t col) {
     auto row = tableRow(indentOf(doc[start].text), count);
     auto byte = cellPoint(row, col);
-    insertLines(doc, at, std::move(row), byte);
+    doc.insertLines(at, std::move(row), byte);
 }
 }
 
@@ -194,12 +186,12 @@ string InsertMenu::execute(Document& doc, KillBuffer& buffer, Command command) {
         removeLines(doc, first, end);
         return "ブロックを切り取りました。C-y または C-x I で貼り付け";
     case Command::Duplicate:
-        insertLines(doc, end, doc.slice({first,0}, eol(doc,end-1)));
+        doc.insertLines(end, doc.slice({first,0}, eol(doc,end-1)));
         break;
     case Command::Paste:
-        if (page == Page::Actions) insertLines(doc, end, buffer.text);
+        if (page == Page::Actions) doc.insertLines(end, buffer.text);
         else if (origin == Origin::Empty) doc.edit({i,0}, eol(doc,i), buffer.text, false, Pos{i,0});
-        else insertLines(doc, i + 1, buffer.text);
+        else doc.insertLines(i + 1, buffer.text);
         break;
     case Command::DeleteBlock:
         removeLines(doc, first, end);

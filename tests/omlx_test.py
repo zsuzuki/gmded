@@ -8,7 +8,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from pty_test import Session, QUIT
+from pty_test import Session, QUIT, SAVE
 
 ASK = b"\x18i"
 SWITCH = b"\x18q"
@@ -47,7 +47,7 @@ class LocalOMLX(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if self.server.mode == "json":
-            return self.reply({"choices": [{"message": {"content": "短い返答"}}]})
+            return self.reply({"choices": [{"message": {"content": self.server.answer}}]})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -74,6 +74,7 @@ class QuestionIntegration(unittest.TestCase):
         server = ThreadingHTTPServer(("127.0.0.1", 0), LocalOMLX)
         self.server = server
         server.paths, server.models, server.mode = [], MODELS, "stream"
+        server.answer = "短い返答"
         server.release = threading.Event()
         self.addCleanup(server.server_close)
         thread = threading.Thread(target=server.serve_forever, args=(.02,), daemon=True)
@@ -110,6 +111,41 @@ class QuestionIntegration(unittest.TestCase):
         s.step(b"\x07")
         s.finish()
         self.assertEqual(self.path.read_bytes(), source)
+
+    def test_mouse_quote_and_replace(self):
+        self.server.mode = "json"
+        self.path.write_text("前\n## **春の海**と山\n後")
+        s = self.open(before_ask=b"\x1b[<0;4;3M\x1b[<32;9;3M\x1b[<0;9;3m")
+        s.read(b"recent")
+        s.send("短くして\r")
+        s.read("C-x i 本文に反映".encode())
+        self.assertEqual(self.server.posted["messages"][-1]["content"], "> 春の海\n\n短くして")
+        s.step(ASK + b"\x0e\r" + SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_text(), "前\n## **短い返答**と山\n後")
+
+    def test_apply_answer_and_undo(self):
+        self.server.mode = "json"
+        self.server.answer = "**回答**\n- 詳細"
+        s = self.open()
+        s.read(b"recent")
+        s.send("要約して\r")
+        s.read("C-x i 本文に反映".encode())
+        menu = s.step(ASK)
+        self.assertIn("引用の下に挿入".encode(), menu)
+        self.assertIn("引用部分を置き換え".encode(), menu)
+        self.assertIn("C-x i 本文に反映".encode(), s.step(b"\x07"))
+        self.assertIn("回答を挿入しました".encode(), s.step(ASK + b"\r"))
+        s.step(SAVE)
+        inserted = "outside\r\n選んだところ\r\n二行目\r\n**回答**\r\n- 詳細\r\nother text"
+        self.assertEqual(self.path.read_bytes(), inserted.encode())
+        s.step(b"\x18u" + SWITCH + ASK + b"\x0e\r")
+        s.step(SAVE)
+        self.assertEqual(self.path.read_bytes(), "outside\r\n**回答**\r\n- 詳細\r\nother text".encode())
+        s.step(b"\x18u" + SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_bytes(), self.source.encode())
+        self.assertEqual(self.server.paths, ["/v1/models/status", "/v1/chat/completions"])
 
     def test_stream_background_and_privacy(self):
         s = self.open()

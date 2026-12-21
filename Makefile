@@ -4,10 +4,10 @@ CPPFLAGS += -Isrc -isystem $(BREW_PREFIX)/include
 CXXFLAGS ?= -O3 -DNDEBUG
 CXXFLAGS += -std=c++20 -Wall -Wextra -Wpedantic -MMD -MP
 LDFLAGS += -L$(BREW_PREFIX)/lib
-LDLIBS += -lmd4c -lunistring -ljson-c -lcurl
+LDLIBS += -lmd4c -lunistring -ljson-c -lcurl -framework CoreFoundation
 PREFIX ?= $(HOME)/.local
 CORE = build/text.o build/document.o build/file.o build/markdown.o build/insert.o build/blocks.o \
-       build/view.o build/editor.o build/terminal.o build/omlx.o build/question.o build/question_view.o
+       build/view.o build/editor.o build/terminal.o build/mouse.o build/omlx.o build/question.o build/question_view.o
 
 .PHONY: all test test-omlx bench clean install
 all: gmded

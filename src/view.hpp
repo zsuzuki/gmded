@@ -24,7 +24,10 @@ class View {
         std::vector<std::string> rows;
         size_t frame = 0;
     };
-    struct Anchor { size_t line = 0; int row = 0; } top;
+    struct Anchor { size_t line = 0; int row = 0; } top, bottom;
+    struct ScreenRow { Anchor at; bool raw; };
+    std::vector<ScreenRow> displayed;
+    bool scrolling = false, dragging = false, cursorVisible = true;
     // Line versions survive insertion/deletion of other lines above the viewport.
     std::unordered_map<uint64_t, Cache> cache;
     Markdown markdown;
@@ -35,14 +38,21 @@ class View {
     std::vector<std::string> previous;
     std::string sgr(int style) const;
     std::vector<std::string> paint(const Rich& r, const Layout& layout, int span, int inset,
-                                   bool active = false) const;
+                                   bool active = false, std::pair<size_t, size_t> highlight = {}) const;
     const std::vector<std::string>& line(const Document&, const UI&, size_t);
     std::string footer(const Document&, const UI&);
     void helpPage(std::vector<std::string>& screen, const UI&);
     void questionPage(std::vector<std::string>& screen, Question& q);
+    void popup(std::vector<std::string>& screen, SV heading, const std::vector<std::string>& items,
+               int index, int x, int firstY, int height) const;
     void insertPopup(std::vector<std::string>& screen, const InsertMenu&) const;
     void documentPage(std::vector<std::string>& screen, const Document&, const UI&);
 public:
+    struct Hit { Pos start, end; };
+    std::optional<Hit> hit(const Document&, int x, int y, bool dragging);
+    void scroll(const Document&, const UI&, int direction);
+    void beginDrag() { dragging = scrolling = true; }
+    void followCursor() { dragging = scrolling = false; }
     void resize(Document&, int columns, int height);
     void theme(bool isLight);
     int bodyRows() const { return rows - margin - 1; }

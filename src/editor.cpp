@@ -11,12 +11,17 @@ Editor::Editor(std::string name) : file(std::move(name)), doc(file.read()) {
 
 void Editor::resize(int columns, int height) {
     desiredX = -1;
+    mouse = {};
     view.resize(doc, columns, height);
     if (ui.question) ui.question->draft.wrap = doc.wrap;
 }
 
 void Editor::cancel() {
-    if (ui.question && ui.question->visible) { ui.question.reset(); return; }
+    if (ui.question && ui.question->visible) {
+        if (ui.question->apply != Question::Apply::None) ui.question->apply = Question::Apply::None;
+        else ui.question.reset();
+        return;
+    }
     if (ui.insert.active()) { ui.insert = {}; return; }
     if (mode == Mode::Search) doc.cursor = searchOrigin;
     mode = Mode::Edit;
@@ -197,6 +202,9 @@ void Editor::key(const Key& k) {
     int c = k.code;
     if (c == Dark || c == Light) { view.theme(c == Light); return; }
     if (c == Unknown) return;
+    if (k.mouse()) { mouseKey(k); return; }
+    mouse = {};
+    view.followCursor();
     if (!k.printable() || mode != Mode::Edit || ui.insert.active()) doc.stopTyping();
     if (c != Up && c != Down && c != ctrl('p') && c != ctrl('n')) desiredX = -1;
     bool append = appendKill;

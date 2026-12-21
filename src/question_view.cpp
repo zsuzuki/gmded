@@ -132,5 +132,10 @@ void View::questionPage(std::vector<string>& screen, Question& q) {
     q.maxOffset = std::max(0, static_cast<int>(answer.size()) - q.pageSize);
     q.offset = q.follow ? q.maxOffset : std::min(q.offset, q.maxOffset);
     for (size_t i = q.offset; i < answer.size() && y < limit; ++i) screen[y++] = answer[i];
+    if (q.apply != Question::Apply::None) {
+        const int height = std::min(3, limit);
+        popup(screen, "回答を本文に反映", {"引用の下に挿入", "引用部分を置き換え"},
+              q.apply == Question::Apply::Below ? 0 : 1, left, limit - height, height);
+    }
 }
 }
