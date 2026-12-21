@@ -4,6 +4,7 @@ import fcntl
 import os
 from pathlib import Path
 import select
+import shutil
 import signal
 import stat
 import struct
@@ -13,12 +14,16 @@ import tempfile
 import termios
 import time
 import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+import zipfile
 
 EXE = str(Path(sys.argv.pop(1) if len(sys.argv) > 1 else "./gmded").resolve())
 FRAME = b"\x1b[?2026l"
 QUIT = b"\x18\x03"
 SAVE = b"\x18\x13"
 AS = b"\x18\x17"
+EXPORT = b"\x18e"
 
 
 class Session:
@@ -33,9 +38,9 @@ class Session:
     def size(self, w, h):
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", h, w, 0, 0))
 
-    def read(self, marker=FRAME):
+    def read(self, marker=FRAME, timeout=3):
         data = bytearray()
-        until = time.monotonic() + 3
+        until = time.monotonic() + timeout
         while marker not in data and time.monotonic() < until:
             if select.select([self.master], [], [], .1)[0]:
                 chunk = os.read(self.master, 65536)
@@ -235,6 +240,185 @@ class Integration(unittest.TestCase):
         s.step(SAVE)
         s.finish()
         self.assertEqual(self.path.read_text(), "- 買い物\n    - 牛乳\n    - 卵\n- 掃除")
+
+    def test_renumber_list_and_count_characters(self):
+        original = "8. 水\r\n9. が\r\n10. 👩‍💻"
+        self.path.write_bytes(original.encode())
+        s = self.session(self.path)
+        self.assertIn("15 文字".encode(), s.initial)
+        self.assertIn("21 文字".encode(), s.step("\x05\r水"))
+        self.assertIn("24 文字".encode(), s.step("\t"))
+        self.assertIn("21 文字".encode(), s.step("\x1b[Z"))
+        s.step(SAVE)
+        self.assertEqual(self.path.read_bytes(), "8. 水\r\n9. 水\r\n10. が\r\n11. 👩‍💻".encode())
+        self.assertIn("15 文字".encode(), s.step("\x01\x0b\x0b"))
+        s.step(SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_bytes(), original.encode())
+
+    def test_html_export_current_buffer_and_language(self):
+        src = self.path.with_name("日本語 & test.md")
+        src.write_text("# 会議の記録\n")
+        s = self.session(src)
+        content = "\n未保存の文章です。\n\n|列|値|\n|---|---|\n|牛乳|1|\n\n- [x] 予定\n\n<script>alert(1)</script>"
+        s.step("\x1b>\x1b[200~" + content + "\x1b[201~")
+        menu = s.step(EXPORT)
+        self.assertIn("自動 ja-JP".encode(), menu)
+        self.assertIn(b"HTML", menu)
+        self.assertIn(b"Word", menu)
+        self.assertIn(b"PDF (A4)", menu)
+        self.assertIn("スライド PDF".encode(), menu)
+        self.assertIn(b"PPTX", menu)
+        self.assertIn("日本語 & test.html".encode(), s.step(b"\r"))
+        self.assertIn("書き出しました".encode(), s.step(b"\r"))
+        html = src.with_suffix(".html").read_text()
+        for part in ('<html lang="ja-JP">', '<title>日本語 &amp; test</title>', '<h1>会議の記録</h1>',
+                     '未保存の文章です。', '<table>', 'type="checkbox"', '&lt;script&gt;', '</html>'):
+            self.assertIn(part, html)
+        self.assertNotIn("<script>", html)
+        self.assertEqual(src.read_text(), "# 会議の記録\n")
+        self.assertIn("保存して終了".encode(), s.step(QUIT))
+        s.step(b"\x07\x18u")
+        s.finish()
+
+    def test_export_overwrite_cancel_and_source_protection(self):
+        self.path.write_text("# Word 設定")
+        out = self.path.with_suffix(".html")
+        out.write_text("old")
+        s = self.session(self.path)
+        self.assertIn("自動 ja-JP".encode(), s.step(EXPORT))
+        self.assertIn("上書き".encode(), s.step(b"\r\r"))
+        self.assertIn("出力先".encode(), s.step(b"n"))
+        s.step(b"\x07")
+        self.assertEqual(out.read_text(), "old")
+        alias = self.path.with_name("alias.html")
+        alias.symlink_to(self.path)
+        self.assertIn("編集中".encode(), s.step(EXPORT + b"h\x15" + os.fsencode(alias) + b"\r"))
+        self.assertEqual(self.path.read_text(), "# Word 設定")
+        s.step(EXPORT + b"\x1b[C\x1b[C\r\r")
+        self.assertIn("書き出しました".encode(), s.step(b"y"))
+        self.assertIn('<html lang="en-US">', out.read_text())
+        s.finish()
+
+    @unittest.skipUnless(shutil.which("pandoc"), "Pandoc is optional")
+    def test_docx_export_japanese_typography(self):
+        s = self.session(self.path)
+        s.step("\x1b[200~# 会議録\n\n本日の報告です。\n\n1. 予定\n2. 結果\n\n|列|値|\n|---|---|\n|例|42|\x1b[201~")
+        self.assertIn(b"ja-JP", s.step(EXPORT + b"\x0e\r"))
+        self.assertIn("書き出しました".encode(), s.step(b"\r"))
+        w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        with zipfile.ZipFile(self.path.with_suffix(".docx")) as z:
+            self.assertIsNone(z.testzip())
+            body = ET.fromstring(z.read("word/document.xml"))
+            self.assertIn("本日の報告です。", "".join(body.itertext()))
+            self.assertIsNotNone(body.find(".//" + w + "tbl"))
+            self.assertIsNotNone(body.find(".//" + w + "numPr"))
+            self.assertIn(b"ja-JP", z.read("docProps/core.xml"))
+            styles = ET.fromstring(z.read("word/styles.xml"))
+            self.assertEqual(styles.find(".//" + w + "lang").get(w + "eastAsia"), "ja-JP")
+            fonts = list(styles.iter(w + "rFonts"))
+            self.assertTrue(fonts)
+            for font in fonts:
+                self.assertEqual(font.get(w + "eastAsia"), "Hiragino Sans")
+                self.assertIsNone(font.get(w + "eastAsiaTheme"))
+            settings = ET.fromstring(z.read("word/settings.xml"))
+            self.assertEqual(settings.find(".//" + w + "themeFontLang").get(w + "eastAsia"), "ja-JP")
+        self.assertFalse(self.path.exists())
+        # Three language steps from Auto select simplified Chinese, even over Japanese prose.
+        self.assertIn(b"zh-CN", s.step(EXPORT + 3 * b"\x06" + b"d\ry"))
+        with zipfile.ZipFile(self.path.with_suffix(".docx")) as z:
+            styles = ET.fromstring(z.read("word/styles.xml"))
+            self.assertIn(b"zh-CN", z.read("docProps/core.xml"))
+            self.assertEqual(styles.find(".//" + w + "lang").get(w + "eastAsia"), "zh-CN")
+            self.assertEqual(styles.find(".//" + w + "rFonts").get(w + "eastAsia"), "PingFang SC")
+        s.finish(QUIT + b"n")
+
+    def test_export_pandoc_optional(self):
+        with patch.dict(os.environ, PATH=str(self.path.parent)):
+            s = self.session()
+        s.step("This is an English document about the weather today.")
+        self.assertIn(b"en-US", s.step(EXPORT))
+        filename = os.fsencode(self.path.with_suffix(""))
+        self.assertIn(b"brew install pandoc", s.step(b"d\x15" + filename + b"\r"))
+        self.assertFalse(self.path.with_suffix(".docx").exists())
+        self.assertIn("書き出しました".encode(), s.step(EXPORT + b"h\x15" + filename + b"\r"))
+        self.assertIn('<html lang="en-US">', self.path.with_suffix(".html").read_text())
+        s.finish(QUIT + b"n")
+
+    def wait_for_export(self, s, frame):
+        if "書き出し中".encode() in frame and frame.count(FRAME) == 1:
+            frame += s.read(timeout=40)
+        return frame
+
+    @unittest.skipUnless(os.getenv("GMDED_TEST_CHROME"), "make test-export runs Chrome and Marp")
+    def test_chrome_exports(self):
+        self.path.write_text("# 朝の散歩\n\n鎌倉の海を見に行きました。")
+        s = self.session(self.path)
+        s.step("\x1b>\x1b[200~\n\n未保存の日本語です。\x1b[201~")
+        self.assertIn("書き出しました".encode(), self.wait_for_export(s, s.step(EXPORT + b"p\r")))
+        pdf = self.path.with_suffix(".pdf")
+        original = pdf.read_bytes()
+        self.assertTrue(original.startswith(b"%PDF-"))
+        if shutil.which("pdftotext"):
+            self.assertIn("未保存の日本語", subprocess.check_output(["pdftotext", pdf, "-"]).decode())
+        if shutil.which("pdfinfo"):
+            self.assertIn(b"(A4)", subprocess.check_output(["pdfinfo", pdf]))
+        s.finish(QUIT + b"n")
+
+        source = "\ufeff---\r\nmarp: true\r\ntheme: default\r\n---\r\n\r\n# 朝の散歩\r\n\r\n---\r\n\r\n## 鎌倉の海を見に行きました。"
+        self.path.write_bytes(source.encode())
+        s = self.session(self.path)
+        for key in (b"s", b"x"):
+            frame = self.wait_for_export(s, s.step(EXPORT + key + b"\r"))
+            self.assertIn("書き出しました  ja-JP".encode(), frame)
+        slides = self.path.with_name("日記-slides.pdf")
+        self.assertTrue(slides.read_bytes().startswith(b"%PDF-"))
+        if shutil.which("pdffonts"):
+            for path in (pdf, slides):
+                fonts = subprocess.check_output(["pdffonts", path]).decode().splitlines()
+                japanese = [line.split() for line in fonts if "Hiragino" in line or "HiraKaku" in line]
+                self.assertTrue(japanese, fonts)
+                for row in japanese:
+                    # The last five columns are embedded, subset, Unicode, object ID and generation.
+                    self.assertEqual((row[-5], row[-3]), ("yes", "yes"), row)
+        if shutil.which("pdftotext"):
+            text = subprocess.check_output(["pdftotext", slides, "-"]).decode()
+            self.assertEqual(text.count("\f"), 2)
+            self.assertIn("鎌倉の海", text)
+            self.assertNotIn("marp: true", text)
+        with zipfile.ZipFile(self.path.with_suffix(".pptx")) as z:
+            self.assertIsNone(z.testzip())
+            self.assertEqual(sum(p.startswith("ppt/slides/slide") for p in z.namelist()), 2)
+            self.assertEqual(sum(p.startswith("ppt/media/") and p.endswith(".png") for p in z.namelist()), 2)
+        self.assertEqual(self.path.read_bytes(), source.encode())
+        self.assertEqual(pdf.read_bytes(), original)
+        s.finish()
+
+    @unittest.skipUnless(os.getenv("GMDED_TEST_CHROME"), "make test-export runs Chrome and Marp")
+    def test_chrome_cancel_and_conflict(self):
+        self.path.write_text("# 日本語の資料です。")
+        target = self.path.with_name("日記-slides.pdf")
+        target.write_text("original")
+        s = self.session(self.path)
+        self.assertIn("中止しました".encode(), s.step(EXPORT + b"s\ry\x07"))
+        self.assertEqual(target.read_text(), "original")
+        self.assertIn("書き出し中".encode(), s.step(EXPORT + b"s\ry"))
+        target.write_text("external change")
+        s.send("追記")
+        self.assertIn("追記".encode(), s.read("外部で変更".encode(), timeout=40))
+        self.assertEqual(target.read_text(), "external change")
+        s.step(SAVE)
+        self.assertEqual(self.path.read_text(), "追記# 日本語の資料です。")
+        s.finish()
+
+    @unittest.skipUnless(os.getenv("GMDED_TEST_CHROME"), "make test-export checks Marp detection")
+    def test_chrome_missing_marp(self):
+        with patch.dict(os.environ, PATH=str(self.path.parent)):
+            s = self.session(self.path)
+        frame = self.wait_for_export(s, s.step(EXPORT + b"x\r"))
+        self.assertIn(b"brew install marp-cli", frame)
+        self.assertFalse(self.path.with_suffix(".pptx").exists())
+        s.finish()
 
     def test_insert_blocks_and_navigate_table(self):
         s = self.session(self.path)

@@ -78,11 +78,21 @@ static void documentTests() {
     CHECK(f[5].in.count == 4);
     CHECK(f.undo() && !f[5].in.marker);
     Document join("👨👩");
+    CHECK(join.characterCount() == 2);
     join.cursor = {0,4};
     join.insert("‍");
-    CHECK(join.cursor == join.end());
+    CHECK(join.cursor == join.end() && join.characterCount() == 1);
     CHECK(join.undo() && join.cursor == Pos{0,4});
+    CHECK(join.characterCount() == 2);
     CHECK(join.redo() && join.cursor == join.end());
+    CHECK(join.characterCount() == 1);
+
+    Document chars("\xef\xbb\xbf# が\r\n👩‍💻🇯🇵\r字\t\n");
+    CHECK(chars.characterCount() == 10);
+    chars.edit({0,2}, {2,3}, "A\nB");
+    CHECK(chars.contents() == "\xef\xbb\xbf# A\nB\t\n" && chars.characterCount() == 7);
+    CHECK(chars.undo() && chars.characterCount() == 10);
+    CHECK(chars.redo() && chars.characterCount() == 7);
 
     Document before("abc");
     before.insert("上の行\n");
@@ -115,6 +125,9 @@ static void randomEdits() {
         doc.cursor = b;
         doc.edit(a, b, add);
         CHECK(doc.contents() == expected);
+        size_t characters = doc.size() - 1;
+        for (size_t j = 0; j < doc.size(); ++j) characters += doc.layout(j).stops.size() - 1;
+        CHECK(doc.characterCount() == characters);
         CHECK(doc.snap(doc.cursor) == doc.cursor);
         snapshots.push_back(expected);
     }
@@ -330,6 +343,74 @@ static void listIndentTests() {
     e.doc.cursor = {3,2};
     keys(e, "\t\033[Z");
     CHECK(e.doc[3].text == "- \t例");
+}
+
+static void numberingTests() {
+    Editor e;
+    e.resize(80,24);
+    auto edit = [&](SV before, Pos cursor, SV input, SV after, std::optional<Pos> anchor = {}) {
+        e.doc = Document(before);
+        e.doc.cursor = cursor;
+        e.doc.mark = anchor;
+        keys(e, input);
+        CHECK(e.doc.contents() == after && e.doc.characterCount() == Document(after).characterCount());
+        auto point = e.doc.cursor;
+        CHECK(e.doc.snap(point) == point);
+        CHECK(e.doc.undo() && e.doc.contents() == before && !e.doc.dirty() && e.doc.cursor == cursor);
+        CHECK(e.doc.redo() && e.doc.contents() == after && e.doc.cursor == point);
+    };
+    edit("1. 春夏\n2. 秋\n3. 冬", {0,6}, "\r", "1. 春\n2. 夏\n3. 秋\n4. 冬");
+    CHECK(e.doc.cursor == Pos{1,3});
+    edit("> 008) [x] a\r\n> 009) b\r\n> 010) c\r\n1. 別", {0,12}, "\r",
+         "> 008) [x] a\r\n> 009) [ ] \r\n> 010) b\r\n> 011) c\r\n1. 別");
+    edit("8. a\n9. b\n10. c\n11. d", {1,0}, "\027", "8. a\n9. c\n10. d", Pos{2,0});
+    edit("5. a\n6. b\n7. c", {1,0}, "\027", "5. b\n6. c", Pos{0,0});
+    edit("1. a\n2. \n3. b", {1,3}, "\r", "1. a\n\n2. b");
+    edit("1. a\n2. b\n3. c", {1,0}, "\013", "1. a\n\n2. c");
+    edit("1. a\n2. b\n3. c", {1,4}, "\t", "1. a\n    1. b\n2. c");
+    CHECK(e.doc.cursor == Pos{1,8});
+    edit("1. a\n    1. b\n    2. c\n2. d", {1,8}, "\033[Z",
+         "1. a\n2. b\n    1. c\n3. d");
+    edit("1. a\n    1. b\n2. c\n3. d", {2,4}, "\t", "1. a\n    1. b\n    2. c\n2. d");
+    edit("1. a\n    1. b\n    2. c\n2. d", {1,8}, "\r",
+         "1. a\n    1. b\n    2. \n    3. c\n2. d");
+    edit("1. a\n    - b\n    6. c\n2. d\n\n4. 別", {0,4}, "\r",
+         "1. a\n2. \n    - b\n    6. c\n3. d\n\n4. 別");
+    edit("1. a\n2. b\n3. c", {1,0}, "\033[200~1. 挿入\n\033[201~",
+         "1. a\n2. 挿入\n3. b\n4. c");
+    edit("1. a\n2. b\n8) c\n9) d", {0,4}, "\r", "1. a\n2. \n3. b\n8) c\n9) d");
+    edit("1. a\n2. b\n\n7. c", {1,0}, "\027", "1. a\n\n7. c", Pos{2,0});
+    edit("1. a\n2. b", {0,4}, "\n", "1. a\n\n2. b");
+    edit("> 1. a\n>    本文\n> 2. b\n7. c", {0,6}, "\r",
+         "> 1. a\n> 2. \n>    本文\n> 3. b\n7. c");
+    edit("1. a\n列 | 値\n--- | ---\n1. x | y\n2. b", {0,4}, "\r",
+         "1. a\n2. \n列 | 値\n--- | ---\n1. x | y\n2. b");
+    edit("1. a\n8. b\n12. c", {1,4}, "文", "1. a\n8. b文\n12. c");
+    edit("1. a\n```\n2. b\n3. c\n```", {2,4}, "\r", "1. a\n```\n2. b\n\n3. c\n```");
+
+    e.doc = Document("9. a\n10. b\n11. c\n12. d");
+    e.doc.cursor = {1,5};
+    e.doc.mark = {2,5};
+    keys(e, "\t");
+    CHECK(e.doc.contents() == "9. a\n    1. b\n    2. c\n10. d");
+    CHECK(e.doc.cursor == Pos{1,8} && e.doc.mark == Pos{2,8});
+    keys(e, "\033[Z");
+    CHECK(e.doc.contents() == "9. a\n10. b\n11. c\n12. d");
+    CHECK(e.doc.cursor == Pos{1,5} && e.doc.mark == Pos{2,5});
+    keys(e, "\030u\030u");
+    CHECK(!e.doc.dirty() && e.doc.cursor == Pos{1,5});
+
+    e.doc = Document("8. a\n9. b\n10. c");
+    auto saved = e.doc.saveRegion({1,3}, {1,4});
+    e.doc.cursor = {0,4};
+    keys(e, "\r");
+    CHECK(e.doc.resolve(saved) == std::pair{Pos{2,4}, Pos{2,5}});
+    e.doc.didSave();
+    CHECK(e.doc.undo() && e.doc.dirty() && e.doc.resolve(saved) == std::pair{Pos{1,3}, Pos{1,4}});
+    CHECK(e.doc.redo() && !e.doc.dirty());
+    CHECK(e.doc.undo());
+    keys(e, "新");
+    CHECK(!e.doc.redo() && e.doc.contents() == "8. a新\n9. b\n10. c");
 }
 
 static void choose(Editor& e, SV option) {
@@ -892,12 +973,60 @@ static void mouseTests() {
     CHECK(e.ui.helpOffset == 1 && !e.doc.dirty());
 }
 
+static void exportTests() {
+    Editor e;
+    e.resize(80,24);
+    e.doc = Document("日本語の資料です。\n\n```py\n" + string(50000, 'x') + "\n```");
+    e.doc.cursor = {0,3};
+    e.doc.mark = {0,9};
+    keys(e, "\030e");
+    CHECK(e.ui.exporting.active && e.ui.exporting.detected == "ja-JP");
+    keys(e, "\033[D");
+    CHECK(e.ui.exporting.language() == "ko-KR");
+    keys(e, "\033[C\r");
+    CHECK(e.ui.input == "無題.html");
+    keys(e, "\007");
+    CHECK(!e.ui.exporting.active && e.ui.prompt.empty() && !e.doc.dirty());
+    CHECK(e.doc.cursor == Pos{0,3} && e.doc.mark == Pos{0,9});
+    keys(e, "\030e\020");
+    CHECK(e.ui.exporting.item().format == Format::PowerPoint);
+    keys(e, "\t\016\016\r");
+    CHECK(e.ui.input == "無題.pdf");
+    keys(e, "\007\030es");
+    CHECK(e.ui.input == "無題-slides.pdf");
+    keys(e, "\007\030ex");
+    CHECK(e.ui.input == "無題.pptx");
+    keys(e, "\007\030ep");
+    CHECK(e.ui.input == "無題.pdf");
+    keys(e, "\007");
+    CHECK(!e.ui.exporting.job && e.doc.cursor == Pos{0,3} && e.doc.mark == Pos{0,9});
+    ExportMenu menu;
+    menu.open("\xef\xbb\xbf---\r\nmarp: true\r\nstyle: |\r\n  /* " + string(40000, 'a') +
+              " */\r\n---\r\n# 日本語の発表です");
+    CHECK(menu.language() == "ja-JP");
+    menu.open("---\nmarp: true\nlang: 'en'\n---\n\n# 今日は晴れです。");
+    CHECK(menu.language() == "en-US");
+    menu.cycle(1);
+    CHECK(menu.language() == "ja-JP");
+    menu.open("<!-- _class: lead -->\n\n# 日本語資料");
+    CHECK(menu.language() == "ja-JP");
+    menu.open("# 日本語資料");
+    CHECK(menu.language() == "ja-JP");
+    menu.open("这是一个演示如何自动识别中文语言的文档。我们要确保文字显示正确。");
+    CHECK(menu.language() == "zh-CN");
+    menu.open("這是一份以繁體中文撰寫的文件，用於確認語言辨識是否正確。");
+    CHECK(menu.language() == "zh-TW");
+    menu.open("한국어로 작성된 문서입니다. 언어를 자동으로 인식합니다.");
+    CHECK(menu.language() == "ko-KR");
+}
+
 static void frameTests() {
     Editor e;
     e.resize(80,24);
     e.doc.insert("# 見出し\n**原文**\n別の行");
     e.doc.cursor = {};
     auto first = e.draw();
+    CHECK(first.find("16 文字") != SV::npos);
     CHECK(first.find("# 見出し") != SV::npos && first.find("**原文**") == SV::npos);
     keys(e, "\016");
     auto delta = e.draw();
@@ -925,6 +1054,9 @@ static void frameTests() {
     keys(e, "\033]11;rgb:ffff/ffff/ffff\a");
     CHECK(e.draw().find("48;2;232;244;243") != SV::npos);
     CHECK(e.doc.cursor == p);
+    e.doc = Document("字👩‍💻");
+    e.resize(26,5);
+    CHECK(e.draw().find("2 文字") != SV::npos);
 }
 
 static void bench() {
@@ -969,6 +1101,12 @@ static void bench() {
     measure("before 5k table", {Character,"海"}, {127}, 100);
     load(table, {8,1});
     measure("within 5k table", {Character,"海"}, {127}, 100);
+    string list;
+    for (int i = 1; i <= 10000; ++i) list += std::to_string(i) + ". 項目\n";
+    load(list, {4999,12});
+    measure("type in 10k list", {Character,"海"}, {127}, 200);
+    measure("renumber / undo", {'\r'}, {ctrl('_')}, 40);
+    CHECK(e.doc.contents() == list);
     string paragraph;
     for (int i = 0; i < 1000; ++i) paragraph += "海の見える丘を歩いた";
     load(paragraph, {0,15000});
@@ -987,12 +1125,14 @@ int main(int argc, char** argv) {
     inputTests();
     listTests();
     listIndentTests();
+    numberingTests();
     insertTests();
     tableCommandTests();
     codeCommandTests();
     questionTests();
     answerEditTests();
     mouseTests();
+    exportTests();
     frameTests();
     std::puts("OK  Unicode, document, random edits/undo/redo, Markdown, keys, insertion, table and code editing, questions, mouse, redraw");
 }

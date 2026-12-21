@@ -13,6 +13,7 @@ public:
     std::string name;
     explicit File(std::string path = {});
     bool exists() const { return original.has_value(); }
+    bool sameTarget(const File& other) const;
     std::string read() const;
     void save(SV contents);
 };

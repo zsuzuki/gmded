@@ -181,6 +181,10 @@ string View::footer(const Document& d, const UI& ui) {
         bar.add(clip(SV(ui.input).substr(first->byte), cols - start), Bright);
         cx = start + point - first->column;
         cy = rows - 1;
+    } else if (ui.exporting.active) {
+        string hint = rows <= 3 ? string(ui.exporting.item().name) + " " + ui.exporting.label()
+                                : "↑↓ 形式  ←→ 言語  Enter 出力先  C-g 中止";
+        bar.add(clip(" " + hint, cols), Teal | Bold);
     } else if (ui.insert.active()) {
         if (rows <= 3) {
             const auto& menu = ui.insert;
@@ -191,19 +195,22 @@ string View::footer(const Document& d, const UI& ui) {
     } else if (!ui.message.empty()) {
         bar.add(clip(" " + ui.message, cols), Gold);
     } else {
-        string pos = " " + to_string(d.cursor.line + 1) + "/" + to_string(d.size()) +
-                     " 行  " + to_string(d.here().column + 1) + " 列 ";
-        if (width(pos) + 10 > cols) pos.clear();
         if (cols >= 56) bar.add("  gmded   ", Teal | Bold);
         else bar.add(" ");
         if (d.dirty()) bar.add("● ", Gold);
+        string count = " " + to_string(d.characterCount()) + " 文字 ";
+        string pos = " " + to_string(d.cursor.line + 1) + "/" + to_string(d.size()) +
+                     " 行  " + to_string(d.here().column + 1) + " 列 " + count;
+        const int right = cols - width(bar.text) - 4;
+        if (width(pos) > right) pos = width(count) <= right ? count : "";
         auto file = ui.filename.empty() ? "無題" : ui.filename.substr(ui.filename.find_last_of('/') + 1);
         int available = cols - width(bar.text) - width(pos);
         int room = std::max(1, available - (available >= 33 ? 20 : 0));
         if (width(file) > room) file = clip(file, room - 1) + "…";
         bar.add(file, Bright | Bold);
         string hints;
-        if (ui.question) hints = ui.question->running() ? "oMLX 通信中   C-x q" : "C-x q 質問画面";
+        if (ui.exporting.job) hints = "書き出し中  C-g 中止";
+        else if (ui.question) hints = ui.question->running() ? "oMLX 通信中   C-x q" : "C-x q 質問画面";
         else if (d.mark) hints = *d.mark == d.cursor ? "マーク設定中" : "C-x i 編集・質問";
         else if (auto suggestion = InsertMenu::suggestion(d); !suggestion.empty()) hints = suggestion;
         else if (available - width(file) >= 39) hints = "C-x C-s 保存   C-x C-c 終了   F1 ヘルプ";
@@ -261,6 +268,7 @@ static constexpr std::pair<SV, SV> entries[] = {
         {"gmded", "カーソル行を原文で編集。移動すると整形表示に戻ります。"},
         {"C- / M-", "Control / Option（Alt 設定時）または Esc の後に次のキー"},
         {"C-x C-s / C-x C-w", "保存 / 別名で新規保存"},
+        {"C-x e", "HTML / DOCX / PDF / Marp（PDF・PPTX）。← → で言語を変更"},
         {"C-x C-c / C-g", "終了 / 操作をキャンセル"},
         {"C-x i", "表・コードの操作 / 選択範囲か現在行を引用して oMLX に質問"},
         {"回答画面で C-x i", "引用の下に回答を挿入 / 引用部分を回答で置き換え"},
@@ -270,6 +278,7 @@ static constexpr std::pair<SV, SV> entries[] = {
         {"ダブル / トリプル", "単語 / 原文1行を選択。Shift + ドラッグは Ghostty の選択"},
         {"Enter / C-j", "リストを継続（空の項目で終了） / 通常の改行"},
         {"Tab / Shift-Tab", "箇条書きのインデントを増減（複数行の選択にも対応）"},
+        {"番号付きリスト", "項目の追加・削除や階層の変更で、後続の番号を自動調整"},
         {"表で Tab / Shift-Tab", "次 / 前のセル。最後のセルで Tab を押すと行を追加"},
         {"C-b C-f C-p C-n", "左・右・上・下（矢印キーも使用可）"},
         {"C-a / C-e", "行頭 / 行末"},
@@ -315,6 +324,13 @@ string View::draw(const Document& d, const UI& ui) {
     else {
         documentPage(screen, d, ui);
         if (ui.insert.active()) insertPopup(screen, ui.insert);
+        if (ui.exporting.active && rows > 3) {
+            const auto& menu = ui.exporting;
+            auto items = menu.items();
+            int height = std::min(rows - 1, 1 + static_cast<int>(items.size()));
+            int y = cy + height < rows - 1 ? cy + 1 : std::max(0, cy - height);
+            popup(screen, "エクスポート  " + menu.label(), items, menu.selected, cx, y, height);
+        }
     }
     screen.back() = footer(d, ui);
     auto move = [](int x, int y) { return "\033[" + to_string(y + 1) + ";" + to_string(x + 1) + "H"; };
@@ -325,7 +341,7 @@ string View::draw(const Document& d, const UI& ui) {
         out += move(0, y) + "\033[2K" + screen[y];
     }
     previous.swap(screen);
-    if (ui.help || (asking ? !ui.question->composing() : !cursorVisible)) out += "\033[?25l";
+    if (ui.help || ui.exporting.active || (asking ? !ui.question->composing() : !cursorVisible)) out += "\033[?25l";
     else out += move(cx, cy) + "\033[?25h";
     return out + "\033[?2026l";
 }

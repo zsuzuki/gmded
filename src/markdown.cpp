@@ -131,7 +131,9 @@ bool horizontal(SV s) {
     return n >= 3;
 }
 
-size_t quotePrefix(SV line, Rich* out = nullptr) {
+}
+
+size_t quotePrefix(SV line, Rich* out) {
     size_t pos = 0;
     while (pos < line.size()) {
         auto marker = line.find_first_not_of(' ', pos);
@@ -141,8 +143,6 @@ size_t quotePrefix(SV line, Rich* out = nullptr) {
         if (pos < line.size() && line[pos] == ' ') ++pos;
     }
     return pos;
-}
-
 }
 
 std::vector<SV> tableCells(SV s) {

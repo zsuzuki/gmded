@@ -64,6 +64,7 @@ Document::Document(SV input) {
     if (!validText(input)) throw std::runtime_error("UTF-8 のテキストファイルを指定してください");
     if ((bom = input.starts_with("\xef\xbb\xbf"))) input.remove_prefix(3);
     lines.slots = split(input);
+    for (const auto& line : lines.slots) textCharacters += graphemeCount(line.text);
     if (size() > 1) newline = lines[0].eol;
     updateFences(0, size());
     singleLineSince = serial;
@@ -208,8 +209,14 @@ Pos Document::vertical(Pos p, int direction, int x) const {
 Pos Document::replace(Pos a, Pos b, SV text) {
     if (a.line == b.line && text.find_first_of("\r\n") == SV::npos) {
         uint64_t before = serial;
+        // Typing can join adjacent graphemes. Reuse the cursor line's layout.
+        auto length = [&] {
+            return a.line == cursor.line ? layout(a.line).stops.size() - 1 : graphemeCount(lines[a.line].text);
+        };
+        textCharacters -= length();
         lines[a.line].text.replace(a.byte, b.byte - a.byte, text);
         updateFences(a.line, a.line + 1);
+        textCharacters += length();
         if (lastLine != a.line) singleLineSince = before;
         if (serial != before + 1) singleLineSince = serial;
         lastLine = a.line;
@@ -220,6 +227,8 @@ Pos Document::replace(Pos a, Pos b, SV text) {
     const Pos after{a.line + insert.size() - 1, insert.back().text.size()};
     insert.back().text.append(lines[b.line].text, b.byte);
     insert.back().eol = lines[b.line].eol;
+    for (size_t i = a.line; i <= b.line; ++i) textCharacters -= graphemeCount(lines[i].text);
+    for (const auto& line : insert) textCharacters += graphemeCount(line.text);
     lines.splice(a.line, b.line - a.line + 1, insert);
     updateFences(a.line, after.line + 1);
     singleLineSince = serial;
@@ -251,6 +260,23 @@ void Document::edit(Pos a, Pos b, std::string text, bool merge, std::optional<Po
     typing = merge;
 }
 
+void Document::amendLine(Pos start, size_t length, std::string text) {
+    auto adjust = [&](Pos p) {
+        if (p.line == start.line && p.byte > start.byte) {
+            const size_t offset = p.byte - start.byte;
+            p.byte = start.byte + (offset >= length ? text.size() + offset - length
+                                                    : std::min(offset, text.size()));
+        }
+        return p;
+    };
+    auto anchor = mark;
+    if (anchor) *anchor = adjust(*anchor);
+    Pos point = adjust(cursor);
+    edit(start, {start.line, start.byte + length}, std::move(text), false, point);
+    history.back().continuation = true;
+    mark = anchor;
+}
+
 // Insert before a logical line, including the position past an unterminated EOF.
 void Document::insertLines(size_t at, std::string text, size_t byte) {
     Pos pos = at < size() ? Pos{at, 0} : end();
@@ -268,9 +294,11 @@ bool Document::undo() {
     stopTyping();
     mark.reset();
     if (!applied) return false;
-    auto& e = history[--applied];
-    replace(e.start, e.newEnd, e.removed);
-    cursor = e.from;
+    do {
+        auto& e = history[--applied];
+        replace(e.start, e.newEnd, e.removed);
+        cursor = e.from;
+    } while (applied && history[applied].continuation);
     return true;
 }
 
@@ -278,9 +306,11 @@ bool Document::redo() {
     stopTyping();
     mark.reset();
     if (applied == history.size()) return false;
-    auto& e = history[applied++];
-    replace(e.start, e.oldEnd, e.added);
-    cursor = e.to;
+    do {
+        auto& e = history[applied++];
+        replace(e.start, e.oldEnd, e.added);
+        cursor = e.to;
+    } while (applied < history.size() && history[applied].continuation);
     return true;
 }
 }

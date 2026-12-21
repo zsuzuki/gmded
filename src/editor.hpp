@@ -7,9 +7,10 @@
 
 namespace gmd {
 class Editor {
-    enum class Mode { Edit, Prefix, Search, SaveAs, Quit };
+    enum class Mode { Edit, Prefix, Search, SaveAs, ExportPath, OverwriteExport, Quit };
     Mode mode = Mode::Edit;
     File file;
+    std::optional<File> output;
     KillBuffer killBuffer;
     std::string savedQuery;
     bool appendKill = false, quitAfterSave = false;
@@ -30,7 +31,13 @@ class Editor {
     void search(bool repeat);
     void save(bool as, bool quit);
     void writeFile();
+    void exportKey(int code);
+    void writeExport(bool confirmed = false);
     void toggleTask();
+    void editBody(Pos a, Pos b, std::string text, bool typing = false,
+                  std::optional<Pos> target = {}, std::optional<Pos> anchor = {});
+    bool continueList();
+    bool indentList(bool deeper);
     void context(bool insertOnly);
     void questionKey(const Key&);
     void applyAnswer();
@@ -45,6 +52,7 @@ public:
     void key(const Key&);
     bool requesting() const { return ui.question && ui.question->running(); }
     bool advanceQuestion();
+    bool advanceExport();
     std::string draw() { return view.draw(doc, ui); }
 };
 }

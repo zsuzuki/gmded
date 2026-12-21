@@ -1,6 +1,7 @@
 #pragma once
 
 #include "markdown.hpp"
+#include "export.hpp"
 #include "insert.hpp"
 #include "question.hpp"
 #include <unordered_map>
@@ -13,6 +14,7 @@ struct UI {
     int helpOffset = 0;
     std::optional<std::pair<Pos, Pos>> match;
     InsertMenu insert;
+    ExportMenu exporting;
     std::unique_ptr<Question> question;
 };
 

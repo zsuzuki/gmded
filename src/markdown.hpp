@@ -22,6 +22,7 @@ struct Rich {
     size_t displayByte(size_t source) const;
 };
 
+size_t quotePrefix(SV line, Rich* out = nullptr);
 struct ListMark {
     size_t quoteEnd, indent, body;
     std::optional<size_t> box;

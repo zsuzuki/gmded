@@ -193,7 +193,7 @@ void Terminal::suspend() {
 
 Terminal::Event Terminal::wait(bool requesting) {
     struct kevent e;
-    // Coalesce model tokens into frames. With no request there is no timer.
+    // Poll only while streaming an answer or waiting for a browser export.
     const timespec interval{0, 30000000};
     int count;
     do {

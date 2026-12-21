@@ -23,6 +23,22 @@ void Editor::cancel() {
         return;
     }
     if (ui.insert.active()) { ui.insert = {}; return; }
+    if (ui.exporting.job && mode == Mode::Edit && !ui.help) {
+        ui.exporting.job.reset();
+        output.reset();
+        ui.message = "書き出しを中止しました";
+        return;
+    }
+    if (ui.exporting.active || mode == Mode::ExportPath || mode == Mode::OverwriteExport) {
+        ui.exporting.active = false;
+        mode = Mode::Edit;
+        output.reset();
+        ui.prompt.clear();
+        ui.message.clear();
+        ui.input.clear();
+        ui.inputByte = 0;
+        return;
+    }
     if (mode == Mode::Search) doc.cursor = searchOrigin;
     mode = Mode::Edit;
     ui.input.clear();
@@ -39,7 +55,7 @@ void Editor::cut(Pos a, Pos b, bool append) {
     if (a == b) return;
     if (!append) killBuffer = {};
     killBuffer.text += doc.slice(a, b);
-    doc.edit(a, b, "");
+    editBody(a, b, "");
 }
 
 void Editor::save(bool as, bool quit) {
@@ -86,90 +102,14 @@ void Editor::toggleTask() {
     doc.edit({i,n}, {i,n+1}, s[n] == ' ' ? "x" : " ", false, doc.cursor);
 }
 
-static bool continueList(Document& doc) {
-    const Pos p = doc.cursor;
-    const auto& line = doc[p.line];
-    if (line.in.marker || line.out.marker) return false;
-    const SV text = line.text;
-    auto mark = listMark(text);
-    if (!mark || p.byte < mark->body || !tableRange(doc, p.line).align.empty()) return false;
-
-    auto body = text.find_first_not_of(" \t", mark->body);
-    if (body == SV::npos) {
-        // An empty item ends the list, preserving any enclosing quotation.
-        doc.edit({p.line, mark->quoteEnd}, {p.line, text.size()}, "");
-        return true;
-    }
-    std::string prefix(text.substr(0, std::min(p.byte, body)));
-    if (mark->box) prefix[*mark->box] = ' ';
-    if (mark->ordered) {
-        // Increment in place to preserve leading zeros and the original delimiter.
-        const auto end = prefix.find_first_of(".)", mark->indent);
-        size_t n = end;
-        while (n > mark->indent && prefix[n-1] == '9') prefix[--n] = '0';
-        if (n > mark->indent) ++prefix[n-1];
-        else if (end - n < 9) prefix.insert(n, 1, '1');
-        else return false; // Markdown list numbers have at most nine digits.
-    }
-    doc.insert(doc.normalize("\n") + prefix);
-    return true;
-}
-
-static bool indentList(Document& doc, bool deeper) {
-    const auto [a, b] = doc.region();
-    const size_t last = b.line > a.line && !b.byte ? b.line - 1 : b.line;
-    Pos cursor = doc.cursor;
-    auto anchor = doc.mark;
-    TableRange table{};
-    std::optional<Pos> start;
-    Pos end;
-    std::string replacement;
-    for (size_t i = a.line; i <= last; ++i) {
-        const auto& line = doc[i];
-        if (line.in.marker || line.out.marker) continue;
-        auto item = listMark(line.text);
-        if (!item) continue;
-        if (i >= table.end) table = tableRange(doc, i);
-        if (!table.align.empty()) continue;
-
-        // Work next to the marker, leaving quote prefixes and prior tabs intact.
-        Pos at{i, item->indent};
-        if (!deeper) {
-            if (at.byte == item->quoteEnd) continue;
-            if (line.text[at.byte - 1] == '\t') --at.byte;
-            else {
-                while (at.byte && item->indent - at.byte < TabWidth && line.text[at.byte - 1] == ' ')
-                    --at.byte;
-                // In ">- item" the first added space doubles as the optional quote space.
-                if (item->indent - at.byte < TabWidth) at.byte = std::max(at.byte, item->quoteEnd);
-            }
-        }
-        // Keep a single undo step, copying only the text between changed indents.
-        if (!start) start = at;
-        else replacement += doc.slice(end, at);
-        if (deeper) replacement.append(TabWidth, ' ');
-        end = {i, item->indent};
-        auto adjust = [&](Pos& p) {
-            if (p.line != i || p.byte < at.byte) return;
-            if (deeper) p.byte += TabWidth;
-            else p.byte -= std::min(p.byte, end.byte) - at.byte;
-        };
-        adjust(cursor);
-        if (anchor) adjust(*anchor);
-    }
-    if (!start) return false;
-    doc.edit(*start, end, std::move(replacement), false, cursor);
-    doc.mark = anchor;
-    return true;
-}
-
 void Editor::prefix(int code) {
     mode = Mode::Edit;
     switch (code) {
     case ctrl('s'): save(false, false); break;
     case ctrl('w'): save(true, false); break;
     case ctrl('c'):
-        if (doc.dirty()) {
+        if (ui.exporting.job) ui.message = "書き出し中です。C-g で中止できます";
+        else if (doc.dirty()) {
             mode = Mode::Quit;
             ui.message = "保存して終了しますか？  y 保存  /  n 破棄  /  C-g 戻る";
         } else exiting = true;
@@ -180,6 +120,11 @@ void Editor::prefix(int code) {
     case ' ': doc.mark = doc.cursor; ui.message = "マークを設定しました"; break;
     case 't': toggleTask(); break;
     case 'i': case 'I': context(code == 'I'); break;
+    case 'e':
+        if (ui.exporting.job) { ui.message = "書き出し中です。C-g で中止できます"; break; }
+        try { ui.exporting.open(doc.contents()); }
+        catch (const std::exception& e) { ui.message = e.what(); }
+        break;
     case 'q':
         if (ui.question) ui.question->visible = true;
         else ui.message = "本文で C-x i を押すと選択範囲か現在行を引用して質問できます";
@@ -232,6 +177,7 @@ void Editor::search(bool repeat) {
 void Editor::prompt(const Key& k) {
     if (k.code == '\r' || k.code == '\n') {
         if (mode == Mode::SaveAs) writeFile();
+        else if (mode == Mode::ExportPath) writeExport();
         else {
             if (!ui.input.empty()) savedQuery = ui.input;
             mode = Mode::Edit;
@@ -290,6 +236,17 @@ void Editor::key(const Key& k) {
     if (c == ctrl('z')) { suspend = true; return; }
     if (ui.question && ui.question->visible) { questionKey(k); return; }
     if (ui.insert.active()) { ui.message = ui.insert.key(doc, k, killBuffer); return; }
+    if (ui.exporting.active) { exportKey(c); return; }
+    if (mode == Mode::OverwriteExport) {
+        if (c == 'y') writeExport(true);
+        else if (c == 'n') {
+            output.reset();
+            mode = Mode::ExportPath;
+            ui.prompt = "出力先 " + ui.exporting.language();
+            ui.message.clear();
+        }
+        return;
+    }
     if (ui.help) {
         if (c == Down || c == ctrl('n')) ++ui.helpOffset;
         else if (c == Up || c == ctrl('p')) --ui.helpOffset;
@@ -304,15 +261,18 @@ void Editor::key(const Key& k) {
     }
     ui.message.clear();
     if (mode == Mode::Prefix) { prefix(c); return; }
-    if (mode == Mode::Search || mode == Mode::SaveAs) { prompt(k); return; }
+    if (mode == Mode::Search || mode == Mode::SaveAs || mode == Mode::ExportPath) { prompt(k); return; }
     auto& p = doc.cursor;
     auto [a, b] = doc.region();
+    auto insert = [&](std::string text, bool typing = false) {
+        editBody(a, b, std::move(text), typing);
+    };
     Pos start{p.line, 0}, end{p.line, doc[p.line].text.size()};
     switch (c) {
     case Help: ui.help = true; ui.helpOffset = 0; break;
     case ctrl('x'):
         mode = Mode::Prefix;
-        ui.message = "C-x  i 編集・質問  I 挿入  q 質問画面  C-s 保存  C-w 別名保存  C-c 終了  ? ヘルプ";
+        ui.message = "C-x  i 編集・質問  e 書き出し  I 挿入  q 質問  C-s 保存  C-w 別名保存  C-c 終了  ? ヘルプ";
         break;
     case ctrl('a'): case Home: p = start; break;
     case ctrl('e'): case End: p = end; break;
@@ -362,34 +322,34 @@ void Editor::key(const Key& k) {
     case ctrl('u'): cut(start, p); break;
     case meta(127): case meta(ctrl('h')): cut(doc.word(p, -1), p); break;
     case meta('d'): cut(p, doc.word(p, 1)); break;
-    case ctrl('y'): if (!killBuffer.text.empty()) doc.insert(killBuffer.text); break;
+    case ctrl('y'): if (!killBuffer.text.empty()) insert(killBuffer.text); break;
     case ctrl('d'): case Delete:
-        if (a != b) doc.edit(a, b, "");
-        else doc.edit(p, doc.step(p, 1), "");
+        if (a != b) editBody(a, b, "");
+        else editBody(p, doc.step(p, 1), "");
         break;
     case ctrl('h'): case 127:
-        if (a != b) doc.edit(a, b, "");
-        else doc.edit(doc.step(p, -1), p, "");
+        if (a != b) editBody(a, b, "");
+        else editBody(doc.step(p, -1), p, "");
         break;
     case ctrl('_'): if (!doc.undo()) ui.message = "これ以上戻せません"; break;
     case meta('_'): if (!doc.redo()) ui.message = "これ以上やり直せません"; break;
     case '\r':
-        if (a == b && continueList(doc)) break;
+        if (a == b && continueList()) break;
         [[fallthrough]];
-    case '\n': doc.insert(doc.normalize("\n")); break;
-    case ctrl('o'): doc.edit(p, p, doc.normalize("\n"), false, p); break;
+    case '\n': insert(doc.normalize("\n")); break;
+    case ctrl('o'): editBody(p, p, doc.normalize("\n"), false, p); break;
     case '\t':
         if (!InsertMenu::suggestion(doc).empty()) ui.insert.open(doc);
-        else if (!moveCell(doc, 1) && !indentList(doc, true)) doc.insert("\t");
+        else if (!moveCell(doc, 1) && !indentList(true)) insert("\t");
         break;
     case BackTab:
-        if (!moveCell(doc, -1)) indentList(doc, false);
+        if (!moveCell(doc, -1)) indentList(false);
         break;
     case Paste:
         if (!validText(k.text)) ui.message = "UTF-8 テキストのみ貼り付け可能です";
-        else if (!k.text.empty()) doc.insert(doc.normalize(k.text));
+        else if (!k.text.empty()) insert(doc.normalize(k.text));
         break;
-    default: if (k.printable()) doc.insert(k.text, true); break;
+    default: if (k.printable()) insert(k.text, true); break;
     }
 }
 }

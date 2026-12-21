@@ -133,7 +133,7 @@ void Editor::mouseKey(const Key& k) {
         if (wheel) ui.helpOffset = std::clamp(ui.helpOffset + delta, 0, view.maxHelpOffset());
         return;
     }
-    if (mode != Mode::Edit || ui.insert.active()) return;
+    if (mode != Mode::Edit || ui.insert.active() || ui.exporting.active) return;
     if (wheel) {
         if (mouse.held) return;
         mouse = {};

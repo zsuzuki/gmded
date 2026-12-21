@@ -34,14 +34,25 @@ static int cellsFor(SV s, int col) {
     return std::max(1, uc_width(cp, "UTF-8"));
 }
 
-void Layout::reset(SV s, int wrap) {
-    stops.clear();
-    int row = 0, x = 0, col = 0;
+// Lines contain no newlines, so ASCII needs no grapheme boundary map.
+static std::string graphemeBreaks(SV s) {
     std::string breaks;
     if (std::any_of(s.begin(), s.end(), [](unsigned char c) { return c >= 128; })) {
         breaks.resize(s.size());
         u8_grapheme_breaks(bytes(s), s.size(), breaks.data());
     }
+    return breaks;
+}
+
+size_t graphemeCount(SV line) {
+    auto breaks = graphemeBreaks(line);
+    return breaks.empty() ? line.size() : std::count(breaks.begin(), breaks.end(), 1);
+}
+
+void Layout::reset(SV s, int wrap) {
+    stops.clear();
+    int row = 0, x = 0, col = 0;
+    auto breaks = graphemeBreaks(s);
     for (size_t i = 0, j; i < s.size(); i = j) {
         j = i + 1;
         if (!breaks.empty()) while (j < s.size() && !breaks[j]) ++j;

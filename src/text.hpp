@@ -11,6 +11,7 @@ inline constexpr int TabWidth = 4;
 
 bool validText(SV s);
 bool isWord(SV glyph);
+size_t graphemeCount(SV line);
 int width(SV s);
 std::string clip(SV s, int cells);
 void appendVisible(std::string& dst, SV glyph, int cells);

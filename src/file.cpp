@@ -40,6 +40,11 @@ File::File(std::string path) : name(std::move(path)) {
     original = inspect(target);
 }
 
+bool File::sameTarget(const File& other) const {
+    return target == other.target || (original && other.original &&
+        original->st_dev == other.original->st_dev && original->st_ino == other.original->st_ino);
+}
+
 void File::check() const {
     const auto s = inspect(target);
     if (!s && !original) return;

@@ -38,10 +38,12 @@ class Document {
     } lines;
     SV newline = "\n";
     bool bom = false;
+    size_t textCharacters = 0;
     struct Edit {
         Pos start, oldEnd, newEnd, from, to;
         std::string removed, added;
         uint64_t id = 0;
+        bool continuation = false;
     };
     std::vector<Edit> history;
     size_t applied = 0;
@@ -63,6 +65,8 @@ public:
 
     explicit Document(SV contents = {});
     size_t size() const { return lines.size(); }
+    // Each logical line break counts once, including CRLF. The BOM is not text.
+    size_t characterCount() const { return textCharacters + size() - 1; }
     const Line& operator[](size_t n) const { return lines[n]; }
     Pos end() const { return {size() - 1, lines[size() - 1].text.size()}; }
     bool dirty() const { return applied != saved; }
@@ -100,6 +104,8 @@ public:
     Pos vertical(Pos p, int direction, int x) const;
     void edit(Pos start, Pos end, std::string text, bool merge = false,
               std::optional<Pos> destination = {});
+    // Attach a single-line replacement to the previous command's undo step.
+    void amendLine(Pos start, size_t length, std::string text);
     void insertLines(size_t at, std::string text, size_t byte = 0);
     void insert(std::string text, bool merge = false);
     bool undo();
