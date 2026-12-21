@@ -86,12 +86,30 @@ class QuestionIntegration(unittest.TestCase):
         self.source = "outside\r\n選んだところ\r\n二行目\r\nother text"
         self.path.write_bytes(self.source.encode())
 
-    def open(self, key="local-test-only"):
+    def open(self, key="local-test-only", *, before_ask=b"\x0e\x18 \x0e\x05"):
         with patch.dict(os.environ, GMDED_OMLX_PORT=str(self.server.server_port), GMDED_OMLX_API_KEY=key):
             s = Session(self.path)
         self.addCleanup(s.close)
-        s.send(b"\x0e\x18 \x0e\x05" + ASK)
+        s.send(before_ask + ASK)
         return s
+
+    def test_current_line_without_selection(self):
+        self.server.mode = "json"
+        line = "  - **雨上がり**の海。" + "穏やかな波が続く。" * 8 + "  "
+        source = f"before\r\n{line}\r\nafter".encode()
+        self.path.write_bytes(source)
+        s = self.open(before_ask=b"\x0e\x06\x06\x06")
+        s.read(b"recent")
+        self.assertEqual(self.server.paths, ["/v1/models/status"])
+        s.send("要約して\r")
+        s.read("短い返答".encode())
+        req = self.server.posted
+        self.assertEqual(req["messages"][-1], dict(role="user", content=f"> {line}\n\n要約して"))
+        for private in ("before", "after", "unrelated-name"):
+            self.assertNotIn(private, json.dumps(req))
+        s.step(b"\x07")
+        s.finish()
+        self.assertEqual(self.path.read_bytes(), source)
 
     def test_stream_background_and_privacy(self):
         s = self.open()

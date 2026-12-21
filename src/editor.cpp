@@ -97,10 +97,10 @@ void Editor::prefix(int code) {
     case 'h': doc.mark = doc.end(); doc.cursor = {}; break;
     case ' ': doc.mark = doc.cursor; ui.message = "マークを設定しました"; break;
     case 't': toggleTask(); break;
-    case 'i': context(); break;
+    case 'i': case 'I': context(code == 'I'); break;
     case 'q':
         if (ui.question) ui.question->visible = true;
-        else ui.message = "本文を選択して C-x i で oMLX に質問できます";
+        else ui.message = "本文で C-x i を押すと選択範囲か現在行を引用して質問できます";
         break;
     case '?': ui.help = true; ui.helpOffset = 0; break;
     default: ui.message = "未定義のキーです。F1 でヘルプ"; break;
@@ -227,7 +227,7 @@ void Editor::key(const Key& k) {
     case Help: ui.help = true; ui.helpOffset = 0; break;
     case ctrl('x'):
         mode = Mode::Prefix;
-        ui.message = "C-x  i 編集・質問   q 質問画面   C-s 保存   C-w 別名保存   C-c 終了   ? ヘルプ";
+        ui.message = "C-x  i 編集・質問  I 挿入  q 質問画面  C-s 保存  C-w 別名保存  C-c 終了  ? ヘルプ";
         break;
     case ctrl('a'): case Home: p = start; break;
     case ctrl('e'): case End: p = end; break;

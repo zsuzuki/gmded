@@ -190,9 +190,9 @@ string InsertMenu::execute(Document& doc, KillBuffer& buffer, Command command) {
         break;
     case Command::Copy: case Command::Cut:
         buffer = {doc.slice({first,0}, eol(doc,end-1)), true};
-        if (command == Command::Copy) return "ブロックをコピーしました。C-y または C-x i で貼り付け";
+        if (command == Command::Copy) return "ブロックをコピーしました。C-y または C-x I で貼り付け";
         removeLines(doc, first, end);
-        return "ブロックを切り取りました。C-y または C-x i で貼り付け";
+        return "ブロックを切り取りました。C-y または C-x I で貼り付け";
     case Command::Duplicate:
         insertLines(doc, end, doc.slice({first,0}, eol(doc,end-1)));
         break;

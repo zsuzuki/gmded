@@ -3,13 +3,13 @@
 #include <algorithm>
 
 namespace gmd {
-void Editor::context() {
+void Editor::context(bool insertOnly) {
     auto [a,b] = doc.region();
     const size_t i = doc.cursor.line;
     const auto& line = doc[i];
-    // A selection never changes the existing block commands at point.
-    if (a == b || line.in.marker || line.out.marker || !tableRange(doc,i).align.empty()) {
-        if (a == b) doc.mark.reset();
+    if (a == b) doc.mark.reset();
+    if (insertOnly || line.in.marker || line.out.marker ||
+        (a == b && InsertMenu::isInsertionPoint(doc)) || !tableRange(doc,i).align.empty()) {
         ui.message = ui.insert.openContext(doc, killBuffer);
         return;
     }
@@ -17,7 +17,7 @@ void Editor::context() {
         ui.message = "oMLX に問い合わせ中です。C-x q で表示できます";
         return;
     }
-    ui.question = std::make_unique<Question>(doc.slice(a, b));
+    ui.question = std::make_unique<Question>(a == b ? line.text : doc.slice(a, b));
     ui.question->draft.wrap = doc.wrap;
 }
 

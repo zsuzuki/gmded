@@ -50,6 +50,11 @@ InsertMenu::Origin InsertMenu::detect(const Document& doc) {
     return Origin::Below;
 }
 
+bool InsertMenu::isInsertionPoint(const Document& doc) {
+    // Unlike the Tab hint, a template applies anywhere on the source line.
+    return detect(doc) != Origin::Below || doc[doc.cursor.line].text.find_first_not_of(" \t") == SV::npos;
+}
+
 SV InsertMenu::suggestion(const Document& doc) {
     if (doc.cursor.byte != doc[doc.cursor.line].text.size()) return {};
     switch (detect(doc)) {

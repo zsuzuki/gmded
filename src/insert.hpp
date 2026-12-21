@@ -41,6 +41,7 @@ class InsertMenu {
     std::string execute(Document& doc, KillBuffer& buffer, Command command);
     void changeColumn(Document& doc, Command command) const;
 public:
+    static bool isInsertionPoint(const Document& doc);
     static SV suggestion(const Document& doc);
     bool active() const { return page != Page::Closed; }
     void open(const Document& doc);

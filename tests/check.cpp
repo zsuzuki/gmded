@@ -424,7 +424,7 @@ static void insertTests() {
 
     Editor other;
     other.resize(20, 5);
-    keys(other, "abc\002\030i\016\rsw");
+    keys(other, "abc\002\030I\016\rsw");
     for (int w : {80, 18, 5, 1}) {
         other.resize(w, 4);
         CHECK(!other.draw().empty());
@@ -517,13 +517,31 @@ static void questionTests() {
         keys(e,"\007");
         CHECK(e.doc.mark == Pos{i,0} && !e.doc.dirty());
     }
-    e.doc.mark = e.doc.cursor = {7,0};
+    e.doc.mark = e.doc.cursor = {7,0}; // An empty region falls back to the entire line.
     keys(e,"\030i");
-    CHECK(e.ui.insert.active() && !e.ui.question);
-    keys(e,"\007\030 \005\030i");
     CHECK(e.ui.question && e.ui.question->quote == "end");
     keys(e,"\007");
     CHECK(!e.requesting() && !e.doc.dirty());
+
+    const string line = "  - **海**の様子を記録する。朝から波は穏やかだった。  ";
+    const string text = "前の行\r\n" + line + "\r\n後の行\r\n \t \r\n| 項目 | 数 |";
+    e.doc = Document(text);
+    e.resize(22,12);
+    for (size_t byte : {size_t{0}, line.find("波"), line.size()}) {
+        const Pos point{1,byte};
+        e.doc.cursor = point;
+        keys(e,"\030i");
+        CHECK(e.ui.question && e.ui.question->quote == line && !e.ui.insert.active());
+        keys(e,"\007");
+        CHECK(e.doc.cursor == point && !e.doc.mark && !e.doc.dirty() && !e.doc.undo());
+    }
+    e.doc.cursor = {3,0};
+    keys(e,"\030i");
+    CHECK(e.ui.insert.active() && !e.ui.question);
+    keys(e,"\007\033>\001\030i");
+    CHECK(e.ui.insert.title().find("見出し") != SV::npos && !e.ui.question);
+    keys(e,"\007");
+    CHECK(e.doc.contents() == text);
 }
 
 static void frameTests() {

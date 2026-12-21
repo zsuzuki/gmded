@@ -23,7 +23,7 @@ class Editor {
     void save(bool as, bool quit);
     void writeFile();
     void toggleTask();
-    void context();
+    void context(bool insertOnly);
     void questionKey(const Key&);
 public:
     Document doc;
