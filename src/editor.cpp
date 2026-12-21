@@ -17,6 +17,7 @@ void Editor::resize(int columns, int height) {
 }
 
 void Editor::cancel() {
+    if (ui.dictionary) { ui.dictionary.reset(); return; }
     if (ui.question && ui.question->visible) {
         if (ui.question->apply != Question::Apply::None) ui.question->apply = Question::Apply::None;
         else ui.question.reset();
@@ -120,6 +121,10 @@ void Editor::prefix(int code) {
     case ' ': doc.mark = doc.cursor; ui.message = "マークを設定しました"; break;
     case 't': toggleTask(); break;
     case 'i': case 'I': context(code == 'I'); break;
+    case 'd':
+        ui.dictionary = lookupDictionary(doc);
+        if (!ui.dictionary) ui.message = "調べたい単語にカーソルを置くか、範囲を選択してください";
+        break;
     case 'e':
         if (ui.exporting.job) { ui.message = "書き出し中です。C-g で中止できます"; break; }
         try { ui.exporting.open(doc.contents()); }
@@ -234,6 +239,19 @@ void Editor::key(const Key& k) {
     appendKill = false;
     if (c == ctrl('g')) { cancel(); return; }
     if (c == ctrl('z')) { suspend = true; return; }
+    if (ui.dictionary) {
+        auto& entry = *ui.dictionary;
+        switch (c) {
+        case Down: case ctrl('n'): entry.scroll(1); break;
+        case Up: case ctrl('p'): entry.scroll(-1); break;
+        case PageDown: case ctrl('v'): entry.scroll(entry.pageSize); break;
+        case PageUp: case meta('v'): entry.scroll(-entry.pageSize); break;
+        case Home: case meta('<'): entry.offset = 0; break;
+        case End: case meta('>'): entry.offset = entry.maxOffset(); break;
+        case '\r': case '\n': cancel(); break;
+        }
+        return;
+    }
     if (ui.question && ui.question->visible) { questionKey(k); return; }
     if (ui.insert.active()) { ui.message = ui.insert.key(doc, k, killBuffer); return; }
     if (ui.exporting.active) { exportKey(c); return; }
@@ -272,7 +290,7 @@ void Editor::key(const Key& k) {
     case Help: ui.help = true; ui.helpOffset = 0; break;
     case ctrl('x'):
         mode = Mode::Prefix;
-        ui.message = "C-x  i 編集・質問  e 書き出し  I 挿入  q 質問  C-s 保存  C-w 別名保存  C-c 終了  ? ヘルプ";
+        ui.message = "C-x  i 編集・質問  d 辞書  e 書き出し  I 挿入  q 質問  C-s 保存  C-w 別名保存  C-c 終了  ? ヘルプ";
         break;
     case ctrl('a'): case Home: p = start; break;
     case ctrl('e'): case End: p = end; break;

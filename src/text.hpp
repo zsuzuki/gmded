@@ -14,6 +14,7 @@ bool isWord(SV glyph);
 size_t graphemeCount(SV line);
 int width(SV s);
 std::string clip(SV s, int cells);
+std::vector<std::string> wrapLines(SV text, int cells);
 void appendVisible(std::string& dst, SV glyph, int cells);
 
 // The last stop is the insertion point after the final grapheme.

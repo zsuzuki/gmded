@@ -45,9 +45,18 @@ macOS の Ghostty で使う Markdown エディタです。カーソルのある�
 | ホイール・トラックパッド | カーソルと選択を保ったまま表示をスクロール |
 | Shift + ドラッグ | Ghostty 側で画面の文字を選択。`⌘C` で macOS にコピー |
 
-ドラッグ中は整形表示のまま選択でき、ボタンを離すと選択行の原文が現れます。選択したら `M-w` でエディタ内にコピー、`C-w` で切り取り、`C-x i` で編集・質問ができます。ホイールは質問画面の引用や回答、ヘルプのスクロールにも使えます。
+ドラッグ中は整形表示のまま選択でき、ボタンを離すと選択行の原文が現れます。選択したら `M-w` でエディタ内にコピー、`C-w` で切り取り、`C-x d` で辞書検索、`C-x i` で編集・質問ができます。ホイールは辞書、質問画面の引用や回答、ヘルプのスクロールにも使えます。
 
 Ghostty の標準設定（`mouse-reporting = true`、`mouse-shift-capture = false`）で使えます。Shift を押したまま選んだ文字は gmded の選択範囲には入りません。
+
+## C-x d で辞書を引く
+
+本文で単語にカーソルを置き、`C-x d` を押すと、調べた語がハイライトされ、カーソルの近くに語義が表示されます。たとえば [散歩の原稿](examples/walk.md) なら、見出しの「鎌倉」にカーソルを置いて試せます。行末では直前の単語を調べます。熟語や英語のフレーズを指定したいときは、先に範囲を選択してください。
+
+- `C-n` / `C-p`、上下キー、ホイールでスクロールします。`C-v` / `M-v` でページ単位で移動できます。
+- `C-g` または Enter で閉じます。本文、カーソル、選択範囲はそのままです。
+
+macOS の Natural Language で単語を切り出し、Dictionary Services で有効な辞書のうち最初に一致した項目を表示します。検索はキーを押したときだけ実行します。語義が出ない場合は、macOS の「辞書」アプリの設定で使いたい辞書が有効になっているか確認してください。
 
 ## C-x i で編集・質問
 
@@ -158,6 +167,7 @@ macos-option-as-alt = true
 | キー | 操作 |
 | --- | --- |
 | `C-x C-s` / `C-x C-w` | 保存 / 別名で新規保存 |
+| `C-x d` | 選択した語句またはカーソル位置の単語を macOS の辞書で調べる |
 | `C-x e` | HTML / DOCX / PDF / Marp（PDF・PPTX）にエクスポート。左右キーで言語を変更 |
 | `C-x i` | 表・コードブロックの操作、選択範囲か現在行を引用して oMLX に質問、空行でのブロック挿入 |
 | 回答画面で `C-x i` | 引用の下に回答を挿入、または引用部分を回答で置き換え |
@@ -198,7 +208,7 @@ macos-option-as-alt = true
 
 ## ビルドと検証
 
-Xcode Command Line Tools と Homebrew を使います。C++20 と Objective-C++ でビルドし、MD4C（HTML 変換を含む）、GNU libunistring、json-c、macOS の libcurl、CoreFoundation、Foundation、Natural Language を使います。通常の編集には Chrome、Marp CLI、Pandoc、oMLX は不要です。
+Xcode Command Line Tools と Homebrew を使います。C++20 と Objective-C++ でビルドし、MD4C（HTML 変換を含む）、GNU libunistring、json-c、macOS の libcurl、CoreFoundation、Foundation、Natural Language、Core Services を使います。通常の編集には Chrome、Marp CLI、Pandoc、oMLX は不要です。
 
 ```sh
 brew install md4c libunistring json-c
@@ -213,6 +223,8 @@ make bench
 待機中は macOS の `kqueue` で入力やリサイズを待ちます。行の挿入・削除にはギャップバッファを使い、表示行の整形結果をキャッシュして差分だけを端末に送ります。フェンスの変更は後続行の状態が一致するまで伝播させ、表は列幅を決めるために初回に表全体を調べます。
 
 `make test` は C++ のテストと Python 3 標準ライブラリの疑似端末テストを実行します。Pandoc がある場合は DOCX 内の言語・フォント・表・リストも検証します。`make test-omlx` はループバック限定の模擬サーバーで送信範囲やストリーミング、キャンセルを検証します。実際の oMLX や API キーは不要です。
+
+`make test-dictionary` は macOS の日本語辞書を有効にした環境で、語義の取得と選択範囲の保持を確認します。
 
 `make test-export` は Chrome と Marp CLI を使って通常 PDF、スライド PDF、PPTX を実際に書き出し、中止と上書き時の競合も検証します。Poppler がある場合は PDF の用紙サイズ、日本語のテキスト抽出、フォントの埋め込みも確認します。
 

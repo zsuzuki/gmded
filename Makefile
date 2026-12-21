@@ -5,13 +5,13 @@ CXXFLAGS ?= -O3 -DNDEBUG
 CXXFLAGS += -std=c++20 -Wall -Wextra -Wpedantic -MMD -MP
 LDFLAGS += -L$(BREW_PREFIX)/lib
 LDLIBS += -lmd4c -lmd4c-html -lunistring -ljson-c -lcurl -framework CoreFoundation \
-          -framework Foundation -framework NaturalLanguage
+          -framework Foundation -framework NaturalLanguage -framework CoreServices
 PREFIX ?= $(HOME)/.local
 CORE = build/text.o build/document.o build/file.o build/markdown.o build/insert.o build/blocks.o \
-       build/view.o build/editor.o build/lists.o build/export.o build/export_mac.o \
+       build/view.o build/editor.o build/lists.o build/dictionary.o build/export.o build/export_mac.o \
        build/terminal.o build/mouse.o build/omlx.o build/question.o build/question_view.o
 
-.PHONY: all test test-omlx test-export bench clean install
+.PHONY: all test test-omlx test-export test-dictionary bench clean install
 all: gmded
 gmded: $(CORE) build/main.o
 	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
@@ -30,6 +30,8 @@ test-omlx: gmded
 	python3 -B tests/omlx_test.py ./gmded
 test-export: gmded
 	GMDED_TEST_CHROME=1 python3 -B tests/pty_test.py ./gmded -k test_chrome
+test-dictionary: gmded
+	GMDED_TEST_DICTIONARY=1 python3 -B tests/pty_test.py ./gmded -k test_dictionary
 bench: build/check
 	./build/check --bench
 install: gmded

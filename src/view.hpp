@@ -1,6 +1,7 @@
 #pragma once
 
 #include "markdown.hpp"
+#include "dictionary.hpp"
 #include "export.hpp"
 #include "insert.hpp"
 #include "question.hpp"
@@ -15,6 +16,7 @@ struct UI {
     std::optional<std::pair<Pos, Pos>> match;
     InsertMenu insert;
     ExportMenu exporting;
+    std::unique_ptr<Definition> dictionary;
     std::unique_ptr<Question> question;
 };
 
@@ -45,6 +47,8 @@ class View {
     std::string footer(const Document&, const UI&);
     void helpPage(std::vector<std::string>& screen, const UI&);
     void questionPage(std::vector<std::string>& screen, Question& q);
+    void overlay(std::string& row, int x, int w, const Rich& text) const;
+    void dictionaryPopup(std::vector<std::string>& screen, Definition& entry) const;
     void popup(std::vector<std::string>& screen, SV heading, const std::vector<std::string>& items,
                int index, int x, int firstY, int height) const;
     void insertPopup(std::vector<std::string>& screen, const InsertMenu&) const;

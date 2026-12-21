@@ -121,6 +121,10 @@ void View::scroll(const Document& d, const UI& ui, int direction) {
 void Editor::mouseKey(const Key& k) {
     const bool wheel = k.code == WheelUp || k.code == WheelDown;
     const int delta = k.code == WheelUp ? -1 : 1;
+    if (ui.dictionary) {
+        if (wheel) ui.dictionary->scroll(delta);
+        return;
+    }
     if (ui.question && ui.question->visible) {
         auto& q = *ui.question;
         if (wheel && q.apply == Question::Apply::None) {

@@ -90,7 +90,7 @@ const std::vector<string>& View::line(const Document& d, const UI& ui, size_t i)
     // Keep the line breaks and hidden markup still under the pointer until release.
     const bool frozen = dragging && !c.rows.empty();
     const bool active = frozen ? c.active : i == d.cursor.line;
-    auto [a, b] = ui.match.value_or(d.region());
+    auto [a, b] = ui.dictionary ? ui.dictionary->range : ui.match.value_or(d.region());
     std::optional<std::pair<size_t, size_t>> highlight;
     if (a < b && i >= a.line && (i < b.line || (i == b.line && b.byte)))
         highlight = {i == a.line ? a.byte : 0, i == b.line ? b.byte : item.text.size()};
@@ -181,6 +181,10 @@ string View::footer(const Document& d, const UI& ui) {
         bar.add(clip(SV(ui.input).substr(first->byte), cols - start), Bright);
         cx = start + point - first->column;
         cy = rows - 1;
+    } else if (ui.dictionary) {
+        string hint = " C-g 閉じる";
+        if (ui.dictionary->maxOffset()) hint += "   C-n / C-p スクロール   C-v / M-v ページ";
+        bar.add(clip(hint, cols), Teal | Bold);
     } else if (ui.exporting.active) {
         string hint = rows <= 3 ? string(ui.exporting.item().name) + " " + ui.exporting.label()
                                 : "↑↓ 形式  ←→ 言語  Enter 出力先  C-g 中止";
@@ -211,7 +215,7 @@ string View::footer(const Document& d, const UI& ui) {
         string hints;
         if (ui.exporting.job) hints = "書き出し中  C-g 中止";
         else if (ui.question) hints = ui.question->running() ? "oMLX 通信中   C-x q" : "C-x q 質問画面";
-        else if (d.mark) hints = *d.mark == d.cursor ? "マーク設定中" : "C-x i 編集・質問";
+        else if (d.mark) hints = *d.mark == d.cursor ? "マーク設定中" : "C-x i 編集・質問   C-x d 辞書";
         else if (auto suggestion = InsertMenu::suggestion(d); !suggestion.empty()) hints = suggestion;
         else if (available - width(file) >= 39) hints = "C-x C-s 保存   C-x C-c 終了   F1 ヘルプ";
         else if (available - width(file) >= 24) hints = "C-x C-s 保存   F1 ヘルプ";
@@ -241,6 +245,55 @@ void View::insertPopup(std::vector<string>& screen, const InsertMenu& menu) cons
     popup(screen, menu.title(), items, menu.selected(), cx, firstY, height);
 }
 
+// Overlay only these cells. The normal line diff restores the text when closed.
+void View::overlay(string& row, int x, int w, const Rich& text) const {
+    Layout layout;
+    layout.reset(text.text, w);
+    row += "\033[" + to_string(x + 1) + "G" + paint(text, layout, w, 0).front();
+}
+
+void View::dictionaryPopup(std::vector<string>& screen, Definition& entry) const {
+    const int w = std::min(cols, 68);
+    const int pad = w >= 10 ? 2 : 0;
+    const int span = w - 2 * pad;
+    if (entry.wrap != span) {
+        entry.wrap = span;
+        entry.lines = wrapLines(entry.text.empty() ? SV("辞書に該当する項目がありません") : SV(entry.text), span);
+    }
+    const int total = static_cast<int>(entry.lines.size());
+    const int desired = 1 + std::min(total, 10);
+    const int below = rows - 2 - cy;
+    const bool above = below < desired && cy > below;
+    const int height = std::clamp(above ? cy : below, 1, desired);
+    const int x = std::clamp(cx - pad, 0, cols - w);
+    int y = above ? cy - height : std::min(cy + 1, rows - 2);
+    entry.pageSize = std::max(1, height - 1);
+    entry.offset = std::min(entry.offset, entry.maxOffset());
+    if (height > 1) {
+        Rich title;
+        title.background = Selected;
+        title.add(string(pad, ' '));
+        if (span >= 16) title.add("辞書  ", Teal | Bold);
+        string counter;
+        if (entry.maxOffset() && span >= 24)
+            counter = to_string(entry.offset + 1) + "–" + to_string(entry.offset + entry.pageSize) + "/" + to_string(total);
+        int space = w - pad - width(title.text) - width(counter);
+        title.add(clip(entry.term, space - 1), Bright | Bold);
+        if (!counter.empty()) {
+            title.add(string(w - pad - width(title.text) - width(counter), ' '));
+            title.add(counter, Muted);
+        }
+        overlay(screen[y++], x, w, title);
+    }
+    for (int i = 0; i < entry.pageSize; ++i) {
+        Rich row;
+        row.background = Status;
+        row.add(string(pad, ' '));
+        row.add(clip(entry.lines[entry.offset + i], span), entry.text.empty() ? Gold : Bright);
+        overlay(screen[y++], x, w, row);
+    }
+}
+
 void View::popup(std::vector<string>& screen, SV heading, const std::vector<string>& items,
                  int index, int x, int firstY, int height) const {
     int capacity = std::max(1, height - 1);
@@ -252,10 +305,7 @@ void View::popup(std::vector<string>& screen, SV heading, const std::vector<stri
         r.background = selected ? Selected : Status;
         r.add(clip(title ? "  " : selected ? " › " : "   ", w), Teal | Bold);
         r.add(clip(value, w - (title ? 2 : 3)), ink);
-        Layout l;
-        l.reset(r.text, w);
-        // Overlay only these cells. The normal line diff restores the text when closed.
-        screen[y] += "\033[" + to_string(x + 1) + "G" + paint(r, l, w, 0).front();
+        overlay(screen[y], x, w, r);
     };
     if (height > 1) place(firstY++, heading, Teal | Bold, false, true);
     for (int i = 0; i < capacity; ++i) {
@@ -269,6 +319,7 @@ static constexpr std::pair<SV, SV> entries[] = {
         {"C- / M-", "Control / Option（Alt 設定時）または Esc の後に次のキー"},
         {"C-x C-s / C-x C-w", "保存 / 別名で新規保存"},
         {"C-x e", "HTML / DOCX / PDF / Marp（PDF・PPTX）。← → で言語を変更"},
+        {"C-x d", "選択範囲かカーソル位置の単語を辞書で調べる。C-g で閉じる"},
         {"C-x C-c / C-g", "終了 / 操作をキャンセル"},
         {"C-x i", "表・コードの操作 / 選択範囲か現在行を引用して oMLX に質問"},
         {"回答画面で C-x i", "引用の下に回答を挿入 / 引用部分を回答で置き換え"},
@@ -323,6 +374,7 @@ string View::draw(const Document& d, const UI& ui) {
     else if (ui.help) helpPage(screen, ui);
     else {
         documentPage(screen, d, ui);
+        if (ui.dictionary) dictionaryPopup(screen, *ui.dictionary);
         if (ui.insert.active()) insertPopup(screen, ui.insert);
         if (ui.exporting.active && rows > 3) {
             const auto& menu = ui.exporting;
@@ -341,7 +393,8 @@ string View::draw(const Document& d, const UI& ui) {
         out += move(0, y) + "\033[2K" + screen[y];
     }
     previous.swap(screen);
-    if (ui.help || ui.exporting.active || (asking ? !ui.question->composing() : !cursorVisible)) out += "\033[?25l";
+    if (ui.help || ui.dictionary || ui.exporting.active || (asking ? !ui.question->composing() : !cursorVisible))
+        out += "\033[?25l";
     else out += move(cx, cy) + "\033[?25h";
     return out + "\033[?2026l";
 }

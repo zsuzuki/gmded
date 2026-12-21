@@ -28,6 +28,7 @@ static void textTests() {
     CHECK(width("é") == 1);
     CHECK(clip("ab👩‍💻c", 3) == "ab");
     CHECK(clip("a\tあ", 6) == "a   あ");
+    CHECK(wrapLines("a👩‍💻字\r\n\nがb", 3) == std::vector<string>{"a👩‍💻","字","","がb"});
     CHECK(clip("X\033]0;title\a", 30).find('\033') == SV::npos);
     Layout l;
     l.reset("abc海水土", 4);
@@ -973,6 +974,76 @@ static void mouseTests() {
     CHECK(e.ui.helpOffset == 1 && !e.doc.dirty());
 }
 
+static void dictionaryTests() {
+    Editor e;
+    e.resize(72, 16);
+    e.doc = Document("📝近所を散歩した。\nSan Francisco\n\n  ");
+    const auto revision = e.doc.revision();
+    size_t start = e.doc[0].text.find("散歩");
+    for (size_t byte : {start, start + 3}) {
+        e.doc.cursor = {0, byte};
+        keys(e, "\030d");
+        CHECK(e.ui.dictionary && e.ui.dictionary->term == "散歩");
+        CHECK(e.ui.dictionary->range == std::pair{Pos{0,start}, Pos{0,start+6}});
+        CHECK(!e.doc.mark);
+        keys(e, "\007");
+        CHECK(!e.ui.dictionary && e.doc.cursor == Pos{0,byte} && !e.doc.mark);
+    }
+
+    e.doc.cursor = {1,0};
+    e.doc.mark = Pos{1,13};
+    keys(e, "\030d");
+    CHECK(e.ui.dictionary && e.ui.dictionary->term == "San Francisco");
+    auto& entry = *e.ui.dictionary;
+    // Navigation and painting must not depend on which dictionaries are installed.
+    entry.text = "meaning\033[2J";
+    for (int i = 1; i < 35; ++i) entry.text += "\n説明 " + std::to_string(i);
+    auto frame = e.draw();
+    CHECK(frame.find("辞書") != SV::npos && frame.find("C-g 閉じる") != SV::npos);
+    CHECK(frame.find("meaning\033") == SV::npos && frame.find("\033[?25l") != SV::npos);
+    CHECK(entry.pageSize == 10 && entry.offset == 0);
+    keys(e, "\016");
+    CHECK(entry.offset == 1);
+    keys(e, "\020\026");
+    CHECK(entry.offset == 10);
+    keys(e, "\033v\033[6~\033[5~\033[B");
+    CHECK(entry.offset == 1);
+    e.key({WheelDown});
+    CHECK(entry.offset == 2);
+    e.key({WheelUp});
+    CHECK(entry.offset == 1);
+    keys(e, "\033>\016");
+    CHECK(entry.offset == 25 && e.draw().find("説明 34") != SV::npos);
+    keys(e, "x\177\030u\033[200~paste\033[201~");
+    e.key({MouseDown, {}, 10, 2});
+    e.key({MouseUp, {}, 10, 2});
+    for (auto [w, h] : {std::pair{34, 7}, {2, 3}, {1, 2}, {80, 25}}) {
+        e.resize(w, h);
+        CHECK(!e.draw().empty());
+        CHECK(entry.pageSize > 0 && entry.offset >= 0 && entry.offset <= entry.maxOffset());
+    }
+    keys(e, "\033<\020");
+    CHECK(entry.offset == 0);
+    keys(e, "\007");
+    CHECK(!e.ui.dictionary && e.doc.cursor == Pos{1,0} && e.doc.mark == Pos{1,13});
+    CHECK(!e.doc.dirty() && e.doc.revision() == revision);
+    CHECK(e.draw().find("\033[?25h") != SV::npos);
+
+    e.doc.cursor = {1,13};
+    keys(e, "\030d");
+    CHECK(e.ui.dictionary && e.ui.dictionary->term == "Francisco");
+    e.ui.dictionary->text.clear();
+    CHECK(e.draw().find("該当する項目がありません") != SV::npos);
+    keys(e, "\r");
+    CHECK(!e.ui.dictionary && e.doc.cursor == Pos{1,13} && e.doc.mark == e.doc.cursor);
+    e.doc.mark.reset();
+    for (Pos p : {Pos{2,0}, Pos{3,1}}) {
+        e.doc.cursor = p;
+        keys(e, "\030d");
+        CHECK(!e.ui.dictionary && !e.ui.message.empty() && e.doc.cursor == p);
+    }
+}
+
 static void exportTests() {
     Editor e;
     e.resize(80,24);
@@ -1132,7 +1203,8 @@ int main(int argc, char** argv) {
     questionTests();
     answerEditTests();
     mouseTests();
+    dictionaryTests();
     exportTests();
     frameTests();
-    std::puts("OK  Unicode, document, random edits/undo/redo, Markdown, keys, insertion, table and code editing, questions, mouse, redraw");
+    std::puts("OK  Unicode, document, random edits/undo/redo, Markdown, keys, insertion, table and code editing, questions, mouse, dictionary, export, redraw");
 }

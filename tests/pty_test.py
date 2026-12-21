@@ -182,6 +182,27 @@ class Integration(unittest.TestCase):
         self.assertFalse(select.select([s.master], [], [], .15)[0])
         s.finish()
 
+    @unittest.skipUnless(os.getenv("GMDED_TEST_DICTIONARY"), "make test-dictionary uses the macOS dictionary")
+    def test_dictionary(self):
+        original = "📝近所を散歩した。\nSan Francisco へ\n"
+        self.path.write_text(original)
+        s = self.session(self.path)
+        frame = s.step(b"\x06" * 4 + b"\x18d")
+        self.assertIn("散歩".encode(), frame)
+        self.assertIn("辞書".encode(), frame)
+        self.assertIn(b"C-g", frame)
+        self.assertNotIn("該当する項目".encode(), frame)
+        self.assertIn(b"\x1b[?25l", frame)
+        self.assertFalse(select.select([s.master], [], [], .1)[0])
+        self.assertIn(b"\x1b[?25h", s.step(b"\x07"))
+        s.step(b"\x0e\x01\x00" + b"\x06" * 13)
+        self.assertIn(b"San Francisco", s.step(b"\x18d"))
+        # Scroll and dismiss, then copy the original selection and yank it at EOF.
+        s.step(b"\x0e\x10\x1b[<65;7;4M\x07\x1bw\x1b>\x19")
+        s.step(SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_text(), original + "San Francisco")
+
     def test_mouse_selection_and_scroll(self):
         self.path.write_text("abc\n## **海の音**\n" + "\n".join(f"row {n}" for n in range(40)))
         s = self.session(self.path)

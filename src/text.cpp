@@ -101,6 +101,26 @@ int width(SV s) {
     return l.stops.back().column;
 }
 
+std::vector<std::string> wrapLines(SV text, int cells) {
+    std::vector<std::string> rows;
+    Layout layout;
+    for (;;) {
+        size_t newline = text.find_first_of("\r\n");
+        auto line = text.substr(0, newline);
+        layout.reset(line, cells);
+        size_t start = 0;
+        for (const auto& st : layout.stops) {
+            if (!st.x && st.byte && st.cells) {
+                rows.emplace_back(line.substr(start, st.byte - start));
+                start = st.byte;
+            }
+        }
+        rows.emplace_back(line.substr(start));
+        if (newline == SV::npos) return rows;
+        text.remove_prefix(newline + (text.substr(newline).starts_with("\r\n") ? 2 : 1));
+    }
+}
+
 std::string clip(SV s, int cells) {
     Layout l;
     l.reset(s, INT_MAX);

@@ -11,7 +11,7 @@ static void usage() {
         "gmded [--] [file.md]\n"
         "Ghostty 用 Markdown エディタ。ファイルを省略すると新規バッファを開きます。\n"
         "C-x i 編集・選択範囲か現在行を引用して oMLX に質問   C-x I 挿入   C-x q 質問画面\n"
-        "C-x e 書き出し   C-x C-s 保存   C-x C-c 終了   C-s 検索   C-_ 元に戻す   F1 ヘルプ");
+        "C-x d 辞書   C-x e 書き出し   C-x C-s 保存   C-x C-c 終了   C-s 検索   C-_ 元に戻す   F1 ヘルプ");
 }
 
 int main(int argc, char** argv) try {

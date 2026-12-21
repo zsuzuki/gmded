@@ -7,32 +7,6 @@ namespace gmd {
 using std::string;
 using std::to_string;
 
-namespace {
-// A long quotation is wrapped only when the window width changes.
-void wrapQuote(Question& q, int span) {
-    if (q.quoteWidth == span) return;
-    q.quoteRows.clear();
-    q.quoteWidth = span;
-    SV text(q.quote);
-    Layout layout;
-    for (;;) {
-        size_t newline = text.find('\n');
-        auto line = text.substr(0, newline);
-        layout.reset(line, span);
-        size_t start = 0;
-        for (const auto& st : layout.stops) {
-            if (!st.x && st.byte && st.cells) {
-                q.quoteRows.emplace_back(line.substr(start, st.byte - start));
-                start = st.byte;
-            }
-        }
-        q.quoteRows.emplace_back(line.substr(start));
-        if (newline == SV::npos) break;
-        text.remove_prefix(newline + 1);
-    }
-}
-}
-
 void View::questionPage(std::vector<string>& screen, Question& q) {
     const int limit = rows - 1, w = q.draft.wrap;
     int y = margin;
@@ -54,7 +28,11 @@ void View::questionPage(std::vector<string>& screen, Question& q) {
     }
 
     if (limit - y >= 5) {
-        wrapQuote(q, std::max(1, w - 2));
+        int span = std::max(1, w - 2);
+        if (q.quoteWidth != span) {
+            q.quoteWidth = span;
+            q.quoteRows = wrapLines(q.quote, span);
+        }
         int count = static_cast<int>(q.quoteRows.size());
         int n = std::min(count, std::max(1, (limit - y) / (q.composing() ? 2 : 4)));
         int start = 0;
