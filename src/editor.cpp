@@ -86,6 +86,35 @@ void Editor::toggleTask() {
     doc.edit({i,n}, {i,n+1}, s[n] == ' ' ? "x" : " ", false, doc.cursor);
 }
 
+static bool continueList(Document& doc) {
+    const Pos p = doc.cursor;
+    const auto& line = doc[p.line];
+    if (line.in.marker || line.out.marker) return false;
+    const SV text = line.text;
+    auto mark = listMark(text);
+    if (!mark || p.byte < mark->body || !tableRange(doc, p.line).align.empty()) return false;
+
+    auto body = text.find_first_not_of(" \t", mark->body);
+    if (body == SV::npos) {
+        // An empty item ends the list, preserving any enclosing quotation.
+        doc.edit({p.line, mark->quoteEnd}, {p.line, text.size()}, "");
+        return true;
+    }
+    std::string prefix(text.substr(0, std::min(p.byte, body)));
+    if (mark->box) prefix[*mark->box] = ' ';
+    if (mark->ordered) {
+        // Increment in place to preserve leading zeros and the original delimiter.
+        const auto end = prefix.find_first_of(".)", mark->indent);
+        size_t n = end;
+        while (n > mark->indent && prefix[n-1] == '9') prefix[--n] = '0';
+        if (n > mark->indent) ++prefix[n-1];
+        else if (end - n < 9) prefix.insert(n, 1, '1');
+        else return false; // Markdown list numbers have at most nine digits.
+    }
+    doc.insert(doc.normalize("\n") + prefix);
+    return true;
+}
+
 void Editor::prefix(int code) {
     mode = Mode::Edit;
     switch (code) {
@@ -296,7 +325,10 @@ void Editor::key(const Key& k) {
         break;
     case ctrl('_'): if (!doc.undo()) ui.message = "これ以上戻せません"; break;
     case meta('_'): if (!doc.redo()) ui.message = "これ以上やり直せません"; break;
-    case '\r': case '\n': doc.insert(doc.normalize("\n")); break;
+    case '\r':
+        if (a == b && continueList(doc)) break;
+        [[fallthrough]];
+    case '\n': doc.insert(doc.normalize("\n")); break;
     case ctrl('o'): doc.edit(p, p, doc.normalize("\n"), false, p); break;
     case '\t':
         if (!InsertMenu::suggestion(doc).empty()) ui.insert.open(doc);

@@ -218,6 +218,16 @@ class Integration(unittest.TestCase):
         self.assertIn(b"\x1b[?1006h", resumed)
         s.finish()
 
+    def test_continue_and_finish_list(self):
+        s = self.session(self.path)
+        s.step("9. [x] 牛乳\r")
+        self.assertIn(b"11. [ ] ", s.step("卵\r"))
+        s.step(b"\r")
+        s.step("買い物のメモ")
+        s.step(SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_text(), "9. [x] 牛乳\n10. [ ] 卵\n買い物のメモ")
+
     def test_insert_blocks_and_navigate_table(self):
         s = self.session(self.path)
         self.assertIn("ブロックを挿入".encode(), s.step(b"\x18i"))

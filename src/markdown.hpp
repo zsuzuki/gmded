@@ -23,7 +23,7 @@ struct Rich {
 };
 
 struct ListMark {
-    size_t indent, body;
+    size_t quoteEnd, indent, body;
     std::optional<size_t> box;
     bool ordered;
 };

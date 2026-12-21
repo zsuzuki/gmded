@@ -215,6 +215,62 @@ static void inputTests() {
     CHECK(e.exiting);
 }
 
+static void listTests() {
+    Editor e;
+    e.resize(80, 24);
+    auto enter = [&](SV item, SV expected) {
+        e.doc = Document(item);
+        e.doc.cursor = e.doc.end();
+        keys(e,"\r");
+        CHECK(e.doc.contents() == expected && e.doc.cursor == e.doc.end());
+        CHECK(e.doc.undo() && e.doc.contents() == item && !e.doc.dirty());
+        CHECK(e.doc.redo() && e.doc.contents() == expected);
+    };
+    enter("- 海", "- 海\n- ");
+    enter("  * 空", "  * 空\n  * ");
+    enter("\t+\t風", "\t+\t風\n\t+\t");
+    enter("9. 項目", "9. 項目\n10. ");
+    enter("  009)  項目", "  009)  項目\n  010)  ");
+    enter("999999999. 末尾", "999999999. 末尾\n");
+    enter("- [x] 完了", "- [x] 完了\n- [ ] ");
+    enter("* [ ] 未完了", "* [ ] 未完了\n* [ ] ");
+    enter("> >   99) [X] 済", "> >   99) [X] 済\n> >   100) [ ] ");
+    enter("-   [X]  完了", "-   [X]  完了\n-   [ ]  ");
+    enter("-   ", "");
+    enter("  2) [ ] ", "");
+    enter(">   + ", "> ");
+    enter("- - -", "- - -\n");
+    enter("* * *", "* * *\n");
+    enter("-42", "-42\n");
+    enter("1.23", "1.23\n");
+    enter("```md\n- 原文", "```md\n- 原文\n");
+    enter("列 | 値\n--- | ---\n- 項目 | 1", "列 | 値\n--- | ---\n- 項目 | 1\n");
+
+    e.doc = Document("> - [x] 済");
+    e.doc.cursor = e.doc.end();
+    keys(e,"\r未完\030t");
+    CHECK(e.doc.contents() == "> - [x] 済\n> - [x] 未完");
+    const auto point = e.doc.cursor;
+    keys(e,"\017");
+    CHECK(e.doc.cursor == point && e.doc[2].text.empty());
+
+    e.doc = Document("前\r\n- 春夏\r\n後");
+    e.doc.cursor = {1,5};
+    keys(e,"\r");
+    CHECK(e.doc.contents() == "前\r\n- 春\r\n- 夏\r\n後" && e.doc.cursor == Pos{2,2});
+    CHECK(e.doc.undo() && e.doc.cursor == Pos{1,5});
+    e.doc.mark = {1,8};
+    keys(e,"\r");
+    CHECK(e.doc.contents() == "前\r\n- 春\r\n\r\n後");
+    e.doc = Document("- 本文");
+    keys(e,"\r");
+    CHECK(e.doc.contents() == "\n- 本文");
+    keys(e,"\005\n");
+    CHECK(e.doc.contents() == "\n- 本文\n");
+    keys(e,"\033[200~- 一\r\n二\033[201~");
+    CHECK(e.doc.contents() == "\n- 本文\n- 一\n二");
+}
+
 static void choose(Editor& e, SV option) {
     keys(e, "\030i");
     CHECK(e.ui.insert.active());
@@ -868,6 +924,7 @@ int main(int argc, char** argv) {
     randomEdits();
     markdownTests();
     inputTests();
+    listTests();
     insertTests();
     tableCommandTests();
     codeCommandTests();

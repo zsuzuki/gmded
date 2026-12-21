@@ -131,6 +131,18 @@ bool horizontal(SV s) {
     return n >= 3;
 }
 
+size_t quotePrefix(SV line, Rich* out = nullptr) {
+    size_t pos = 0;
+    while (pos < line.size()) {
+        auto marker = line.find_first_not_of(' ', pos);
+        if (marker == SV::npos || marker - pos > 3 || line[marker] != '>') break;
+        if (out) out->add("│ ", Teal, marker, 1);
+        pos = marker + 1;
+        if (pos < line.size() && line[pos] == ' ') ++pos;
+    }
+    return pos;
+}
+
 }
 
 std::vector<SV> tableCells(SV s) {
@@ -185,7 +197,8 @@ TableRange tableRange(const Document& doc, size_t i) {
 }
 
 std::optional<ListMark> listMark(SV line) {
-    auto first = line.find_first_not_of(" \t");
+    const size_t quoteEnd = quotePrefix(line);
+    auto first = line.find_first_not_of(" \t", quoteEnd);
     if (first == SV::npos) return {};
     size_t p = first;
     while (p < line.size() && line[p] >= '0' && line[p] <= '9') ++p;
@@ -193,8 +206,10 @@ std::optional<ListMark> listMark(SV line) {
     if (p + 1 >= line.size() || p - first > 9) return {};
     if ((ordered ? SV(".)") : SV("-*+")).find(line[p]) == SV::npos) return {};
     if (line[p+1] != ' ' && line[p+1] != '\t') return {};
+    if (!ordered && horizontal(line.substr(first))) return {};
     p += 2;
-    ListMark m{first, p, {}, ordered};
+    ListMark m{quoteEnd, first, p, {}, ordered};
+    while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) ++p;
     if (p + 3 <= line.size() && line[p] == '[' && line[p+2] == ']' &&
         SV(" xX").find(line[p+1]) != SV::npos &&
         (p + 3 == line.size() || line[p+3] == ' ' || line[p+3] == '\t')) {
@@ -322,15 +337,9 @@ Rich Markdown::render(const Document& doc, size_t i) {
     }
     if (pipeLine(line)) if (auto t = findTable(doc, i)) return tableRow(doc, i, *t);
 
-    int base = Body;
-    while (!s.empty()) {
-        auto lead = s.find_first_not_of(' ');
-        if (lead > 3 || s[lead] != '>') break;
-        r.add("│ ", Teal, s.data() - line.text.data() + lead, 1);
-        s.remove_prefix(lead + 1);
-        if (s.starts_with(' ')) s.remove_prefix(1);
-        base = Muted | Italic;
-    }
+    const size_t quoteEnd = quotePrefix(s, &r);
+    s.remove_prefix(quoteEnd);
+    int base = quoteEnd ? Muted | Italic : Body;
     if (horizontal(trim(s))) {
         r.add(rule(doc.wrap - width(r.text)), Faint);
         return r;
