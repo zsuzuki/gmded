@@ -7,6 +7,7 @@
 
 namespace gmd {
 using SV = std::string_view;
+inline constexpr int TabWidth = 4;
 
 bool validText(SV s);
 bool isWord(SV glyph);

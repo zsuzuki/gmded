@@ -271,6 +271,67 @@ static void listTests() {
     CHECK(e.doc.contents() == "\n- 本文\n- 一\n二");
 }
 
+static void listIndentTests() {
+    Editor e;
+    e.resize(80, 24);
+    auto roundTrip = [&](SV before, SV after) {
+        e.doc = Document(before);
+        e.doc.cursor = e.doc.end();
+        keys(e, "\t");
+        CHECK(e.doc.contents() == after && e.doc.cursor == e.doc.end());
+        keys(e, "\033[Z");
+        CHECK(e.doc.contents() == before && e.doc.cursor == e.doc.end());
+    };
+    roundTrip("- ", "    - ");
+    roundTrip("  * 空", "      * 空");
+    roundTrip("\t+\t風", "\t    +\t風");
+    roundTrip("12. 海", "    12. 海");
+    roundTrip("> > 1) [x] 済", "> >     1) [x] 済");
+    roundTrip(">- 子", ">    - 子");
+
+    e.doc = Document("- 春夏");
+    e.doc.cursor = {0,5};
+    keys(e, "\033[Z");
+    CHECK(!e.doc.dirty() && e.doc.cursor == Pos{0,5});
+    keys(e, "\t秋");
+    CHECK(e.doc.contents() == "    - 春秋夏");
+    keys(e, "\033[Z冬");
+    CHECK(e.doc.contents() == "- 春秋冬夏");
+    e.doc = Document(">   - 子\n\t- 別");
+    keys(e, "\033[Z\033[Z\016\005\033[Z");
+    CHECK(e.doc.contents() == "> - 子\n- 別" && e.doc.cursor == e.doc.end());
+
+    // The selection ends at the start of the next item, which stays untouched.
+    const string items = "- 一\r\n  + 二\n- 三";
+    e.doc = Document(items);
+    e.doc.cursor = {2,0};
+    e.doc.mark = {0,2};
+    keys(e, "\t");
+    CHECK(e.doc.contents() == "    - 一\r\n      + 二\n- 三");
+    CHECK(e.doc.cursor == Pos{2,0} && e.doc.mark == Pos{0,6});
+    keys(e, "\033[Z");
+    CHECK(e.doc.contents() == items && e.doc.mark == Pos{0,2});
+    CHECK(e.doc.undo() && e.doc[1].text == "      + 二");
+    CHECK(e.doc.undo() && !e.doc.dirty() && e.doc.contents() == items);
+    CHECK(e.doc.redo() && e.doc[0].text == "    - 一" && e.doc.cursor == Pos{2,0});
+
+    e.doc = Document("- 一\n本文\n```\n- 例\n```\n列 | 値\n--- | ---\n- 行 | 1\n\n> - 二");
+    e.doc.cursor = {0,2};
+    e.doc.mark = e.doc.end();
+    keys(e, "\t");
+    CHECK(e.doc.cursor == Pos{0,6} && e.doc.mark == e.doc.end());
+    CHECK(e.doc.contents() == "    - 一\n本文\n```\n- 例\n```\n列 | 値\n--- | ---\n- 行 | 1\n\n>     - 二");
+    keys(e, "\007");
+    e.doc.cursor = {7,2};
+    keys(e, "\t");
+    CHECK(e.doc.cursor == Pos{7,e.doc[7].text.size()});
+    keys(e, "\033[Z");
+    CHECK(e.doc.cursor == Pos{7,5} && e.doc[7].text == "- 行 | 1");
+    e.doc.cursor = {3,2};
+    keys(e, "\t\033[Z");
+    CHECK(e.doc[3].text == "- \t例");
+}
+
 static void choose(Editor& e, SV option) {
     keys(e, "\030i");
     CHECK(e.ui.insert.active());
@@ -925,6 +986,7 @@ int main(int argc, char** argv) {
     markdownTests();
     inputTests();
     listTests();
+    listIndentTests();
     insertTests();
     tableCommandTests();
     codeCommandTests();

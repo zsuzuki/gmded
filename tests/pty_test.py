@@ -228,6 +228,14 @@ class Integration(unittest.TestCase):
         s.finish()
         self.assertEqual(self.path.read_text(), "9. [x] 牛乳\n10. [ ] 卵\n買い物のメモ")
 
+    def test_indent_list(self):
+        s = self.session(self.path)
+        s.step("- 買い物\r\t牛乳\r卵\r")
+        s.step("\x1b[Z掃除")
+        s.step(SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_text(), "- 買い物\n    - 牛乳\n    - 卵\n- 掃除")
+
     def test_insert_blocks_and_navigate_table(self):
         s = self.session(self.path)
         self.assertIn("ブロックを挿入".encode(), s.step(b"\x18i"))

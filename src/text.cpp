@@ -26,7 +26,7 @@ bool isWord(SV glyph) {
 }
 
 static int cellsFor(SV s, int col) {
-    if (s == "\t") return 4 - col % 4;
+    if (s == "\t") return TabWidth - col % TabWidth;
     if (s.size() == 1) return 1;
     auto cp = first(s);
     if ((cp >= 0x1f1e6 && cp <= 0x1f1ff) || s.find("\xef\xb8\x8f") != SV::npos

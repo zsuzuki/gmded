@@ -115,6 +115,54 @@ static bool continueList(Document& doc) {
     return true;
 }
 
+static bool indentList(Document& doc, bool deeper) {
+    const auto [a, b] = doc.region();
+    const size_t last = b.line > a.line && !b.byte ? b.line - 1 : b.line;
+    Pos cursor = doc.cursor;
+    auto anchor = doc.mark;
+    TableRange table{};
+    std::optional<Pos> start;
+    Pos end;
+    std::string replacement;
+    for (size_t i = a.line; i <= last; ++i) {
+        const auto& line = doc[i];
+        if (line.in.marker || line.out.marker) continue;
+        auto item = listMark(line.text);
+        if (!item) continue;
+        if (i >= table.end) table = tableRange(doc, i);
+        if (!table.align.empty()) continue;
+
+        // Work next to the marker, leaving quote prefixes and prior tabs intact.
+        Pos at{i, item->indent};
+        if (!deeper) {
+            if (at.byte == item->quoteEnd) continue;
+            if (line.text[at.byte - 1] == '\t') --at.byte;
+            else {
+                while (at.byte && item->indent - at.byte < TabWidth && line.text[at.byte - 1] == ' ')
+                    --at.byte;
+                // In ">- item" the first added space doubles as the optional quote space.
+                if (item->indent - at.byte < TabWidth) at.byte = std::max(at.byte, item->quoteEnd);
+            }
+        }
+        // Keep a single undo step, copying only the text between changed indents.
+        if (!start) start = at;
+        else replacement += doc.slice(end, at);
+        if (deeper) replacement.append(TabWidth, ' ');
+        end = {i, item->indent};
+        auto adjust = [&](Pos& p) {
+            if (p.line != i || p.byte < at.byte) return;
+            if (deeper) p.byte += TabWidth;
+            else p.byte -= std::min(p.byte, end.byte) - at.byte;
+        };
+        adjust(cursor);
+        if (anchor) adjust(*anchor);
+    }
+    if (!start) return false;
+    doc.edit(*start, end, std::move(replacement), false, cursor);
+    doc.mark = anchor;
+    return true;
+}
+
 void Editor::prefix(int code) {
     mode = Mode::Edit;
     switch (code) {
@@ -332,9 +380,11 @@ void Editor::key(const Key& k) {
     case ctrl('o'): doc.edit(p, p, doc.normalize("\n"), false, p); break;
     case '\t':
         if (!InsertMenu::suggestion(doc).empty()) ui.insert.open(doc);
-        else if (!moveCell(doc, 1)) doc.insert("\t");
+        else if (!moveCell(doc, 1) && !indentList(doc, true)) doc.insert("\t");
         break;
-    case BackTab: moveCell(doc, -1); break;
+    case BackTab:
+        if (!moveCell(doc, -1)) indentList(doc, false);
+        break;
     case Paste:
         if (!validText(k.text)) ui.message = "UTF-8 テキストのみ貼り付け可能です";
         else if (!k.text.empty()) doc.insert(doc.normalize(k.text));
