@@ -24,6 +24,7 @@ struct Stop {
 };
 struct Layout {
     std::vector<Stop> stops;
+    bool ascii = true;
     void reset(SV s, int wrap);
     size_t at(size_t byte) const;
     size_t nearest(int row, int x) const;

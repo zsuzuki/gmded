@@ -223,6 +223,16 @@ class Integration(unittest.TestCase):
         s.finish()
         self.assertEqual(self.path.read_text(), original + "東京")
 
+    def test_meta_word_motion_japanese(self):
+        original = "👩‍💻私は東京に住む。\n"
+        self.path.write_text(original)
+        s = self.session(self.path)
+        # Start on 京, then mark the word from its beginning to its end.
+        s.step(b"\x06" * 4 + b"\x1bb\x18 \x1bf\x1bw\x1b>\x19")
+        s.step(SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_text(), original + "東京")
+
     def test_mouse_selection_and_scroll(self):
         self.path.write_text("abc\n## **海の音**\n" + "\n".join(f"row {n}" for n in range(40)))
         s = self.session(self.path)
@@ -306,7 +316,8 @@ class Integration(unittest.TestCase):
         menu = s.step(EXPORT)
         self.assertIn("自動 ja-JP".encode(), menu)
         self.assertIn(b"HTML", menu)
-        self.assertIn(b"Word", menu)
+        self.assertIn(b"d  Word (DOCX) Windows", menu)
+        self.assertIn(b"m  Word (DOCX) Mac", menu)
         self.assertIn(b"PDF (A4)", menu)
         self.assertIn("スライド PDF".encode(), menu)
         self.assertIn(b"PPTX", menu)
@@ -345,33 +356,55 @@ class Integration(unittest.TestCase):
     def test_docx_export_japanese_typography(self):
         s = self.session(self.path)
         s.step("\x1b[200~# 会議録\n\n本日の報告です。\n\n1. 予定\n2. 結果\n\n|列|値|\n|---|---|\n|例|42|\x1b[201~")
-        self.assertIn(b"ja-JP", s.step(EXPORT + b"\x0e\r"))
+        self.assertIn(b"ja-JP Windows", s.step(EXPORT + b"\x0e\r"))
         self.assertIn("書き出しました".encode(), s.step(b"\r"))
         w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-        with zipfile.ZipFile(self.path.with_suffix(".docx")) as z:
+        docx = self.path.with_suffix(".docx")
+        with zipfile.ZipFile(docx) as z:
             self.assertIsNone(z.testzip())
             body = ET.fromstring(z.read("word/document.xml"))
             self.assertIn("本日の報告です。", "".join(body.itertext()))
             self.assertIsNotNone(body.find(".//" + w + "tbl"))
             self.assertIsNotNone(body.find(".//" + w + "numPr"))
-            self.assertIn(b"ja-JP", z.read("docProps/core.xml"))
-            styles = ET.fromstring(z.read("word/styles.xml"))
-            self.assertEqual(styles.find(".//" + w + "lang").get(w + "eastAsia"), "ja-JP")
-            fonts = list(styles.iter(w + "rFonts"))
-            self.assertTrue(fonts)
-            for font in fonts:
-                self.assertEqual(font.get(w + "eastAsia"), "Hiragino Sans")
-                self.assertIsNone(font.get(w + "eastAsiaTheme"))
-            settings = ET.fromstring(z.read("word/settings.xml"))
-            self.assertEqual(settings.find(".//" + w + "themeFontLang").get(w + "eastAsia"), "ja-JP")
+
+        def check_font(language, script, face, document_language=None):
+            with zipfile.ZipFile(docx) as z:
+                self.assertIn((document_language or language).encode(), z.read("docProps/core.xml"))
+                styles = ET.fromstring(z.read("word/styles.xml"))
+                lang = styles.find(".//" + w + "lang")
+                self.assertEqual(lang.get(w + "val"), document_language or language)
+                self.assertEqual(lang.get(w + "eastAsia"), language)
+                fonts = list(styles.iter(w + "rFonts"))
+                self.assertTrue(fonts)
+                for font in fonts:
+                    self.assertEqual(font.get(w + "eastAsia"), face)
+                    self.assertIsNone(font.get(w + "eastAsiaTheme"))
+                settings = ET.fromstring(z.read("word/settings.xml"))
+                self.assertEqual(settings.find(".//" + w + "themeFontLang").get(w + "eastAsia"), language)
+                theme = ET.fromstring(z.read("word/theme/theme1.xml"))
+                for group in ("majorFont", "minorFont"):
+                    font = theme.find(f".//{{*}}{group}/{{*}}font[@script='{script}']")
+                    self.assertEqual(font.get("typeface"), face)
+
+        check_font("ja-JP", "Jpan", "Yu Gothic")
+        self.assertIn("上書き".encode(), s.step(EXPORT + b"m\r"))
+        self.assertIn(b"ja-JP Mac", s.step(b"n"))
+        self.assertIn("書き出しました".encode(), s.step(b"\ry"))
+        check_font("ja-JP", "Jpan", "Hiragino Sans")
+        # Switching the document language to English preserves the Japanese font.
+        self.assertIn(b"en-US Windows", s.step(EXPORT + 2 * b"\x06" + b"d\ry"))
+        check_font("ja-JP", "Jpan", "Yu Gothic", document_language="en-US")
+        # Language overrides take priority over the Japanese prose for both targets.
+        for steps, language, script, windows, mac in (
+            (3, "zh-CN", "Hans", "Microsoft YaHei", "PingFang SC"),
+            (4, "zh-TW", "Hant", "Microsoft JhengHei", "PingFang TC"),
+            (5, "ko-KR", "Hang", "Malgun Gothic", "Apple SD Gothic Neo"),
+        ):
+            for key, face in ((b"d", windows), (b"m", mac)):
+                with self.subTest(language=language, face=face):
+                    self.assertIn(language.encode(), s.step(EXPORT + steps * b"\x06" + key + b"\ry"))
+                    check_font(language, script, face)
         self.assertFalse(self.path.exists())
-        # Three language steps from Auto select simplified Chinese, even over Japanese prose.
-        self.assertIn(b"zh-CN", s.step(EXPORT + 3 * b"\x06" + b"d\ry"))
-        with zipfile.ZipFile(self.path.with_suffix(".docx")) as z:
-            styles = ET.fromstring(z.read("word/styles.xml"))
-            self.assertIn(b"zh-CN", z.read("docProps/core.xml"))
-            self.assertEqual(styles.find(".//" + w + "lang").get(w + "eastAsia"), "zh-CN")
-            self.assertEqual(styles.find(".//" + w + "rFonts").get(w + "eastAsia"), "PingFang SC")
         s.finish(QUIT + b"n")
 
     def test_export_pandoc_optional(self):

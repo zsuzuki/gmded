@@ -181,33 +181,68 @@ void setAttribute(NSXMLElement* node, NSString* name, NSString* value) {
     else [node addAttribute:(NSXMLNode*)[NSXMLNode attributeWithName:name stringValue:value]];
 }
 
-void localize(NSString* path, SV lang, SV eastAsian, bool styles) {
-    auto xml = [[NSXMLDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:path]
-                      options:NSXMLNodeLoadExternalEntitiesNever error:nil];
-    NSString* tag = utf8(lang);
-    NSString* font = nil;
-    if (eastAsian == "ja-JP") font = @"Hiragino Sans";
-    else if (eastAsian == "zh-CN") font = @"PingFang SC";
-    else if (eastAsian == "zh-TW") font = @"PingFang TC";
-    else if (eastAsian == "ko-KR") font = @"Apple SD Gothic Neo";
-    NSArray* languages = [xml nodesForXPath:styles ? @"//w:lang" : @"//w:themeFontLang" error:nil];
-    if (!languages.count) throw std::runtime_error("DOCX の言語情報を設定できません");
-    for (NSXMLElement* node in languages) {
-        setAttribute(node, @"w:val", tag);
-        if (font) setAttribute(node, @"w:eastAsia", utf8(eastAsian));
-        else [node removeAttributeForName:@"w:eastAsia"];
-    }
-    if (styles && font) {
-        NSArray* fonts = [xml nodesForXPath:@"//w:rFonts" error:nil];
+struct DocxFont {
+    NSString* script;
+    NSString* face;
+};
+
+DocxFont docxFont(SV language, DocxTarget target) {
+    bool windows = target == DocxTarget::Windows;
+    if (language == "ja-JP") return {@"Jpan", windows ? @"Yu Gothic" : @"Hiragino Sans"};
+    if (language == "zh-CN") return {@"Hans", windows ? @"Microsoft YaHei" : @"PingFang SC"};
+    if (language == "zh-TW") return {@"Hant", windows ? @"Microsoft JhengHei" : @"PingFang TC"};
+    if (language == "ko-KR") return {@"Hang", windows ? @"Malgun Gothic" : @"Apple SD Gothic Neo"};
+    return {};
+}
+
+void localize(NSString* dir, SV lang, SV eastAsian, DocxTarget target) {
+    auto read = [&](NSString* part) {
+        auto path = [dir stringByAppendingPathComponent:part];
+        auto xml = [[NSXMLDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:path]
+                            options:NSXMLNodeLoadExternalEntitiesNever error:nil];
+        if (!xml) throw std::runtime_error("DOCX の書式を読み込めません");
+        return xml;
+    };
+    auto save = [&](NSString* part, NSXMLDocument* xml) {
+        if (![xml.XMLData writeToFile:[dir stringByAppendingPathComponent:part] atomically:YES])
+            throw std::runtime_error("DOCX の書式を更新できません");
+    };
+    // An explicit CJK language wins. Otherwise keep the detected language
+    // of names and other East Asian text within a predominantly Latin document.
+    auto font = docxFont(lang, target);
+    if (font.face) eastAsian = lang;
+    else font = docxFont(eastAsian, target);
+    auto setLanguage = [&](NSXMLDocument* xml, NSString* xpath) {
+        NSArray* languages = [xml nodesForXPath:xpath error:nil];
+        if (!languages.count) throw std::runtime_error("DOCX の言語情報を設定できません");
+        for (NSXMLElement* node in languages) {
+            setAttribute(node, @"w:val", utf8(lang));
+            if (font.face) setAttribute(node, @"w:eastAsia", utf8(eastAsian));
+            else [node removeAttributeForName:@"w:eastAsia"];
+        }
+    };
+    auto styles = read(@"word/styles.xml");
+    auto settings = read(@"word/settings.xml");
+    setLanguage(styles, @"//w:lang");
+    setLanguage(settings, @"//w:themeFontLang");
+    if (font.face) {
+        NSArray* fonts = [styles nodesForXPath:@"//w:rFonts" error:nil];
         if (!fonts.count) throw std::runtime_error("DOCX のフォントを設定できません");
         for (NSXMLElement* node in fonts) {
             // A theme font takes precedence over an explicit East Asian font.
             [node removeAttributeForName:@"w:eastAsiaTheme"];
-            setAttribute(node, @"w:eastAsia", font);
+            setAttribute(node, @"w:eastAsia", font.face);
         }
+        // Keep theme-based headings and body text in sync with the explicit styles.
+        auto theme = read(@"word/theme/theme1.xml");
+        for (NSXMLElement* node in [theme nodesForXPath:@"//a:font" error:nil]) {
+            if ([[node attributeForName:@"script"].stringValue isEqualToString:font.script])
+                setAttribute(node, @"typeface", font.face);
+        }
+        save(@"word/theme/theme1.xml", theme);
     }
-    if (![xml.XMLData writeToFile:path atomically:YES])
-        throw std::runtime_error("DOCX の書式を更新できません");
+    save(@"word/styles.xml", styles);
+    save(@"word/settings.xml", settings);
 }
 }
 
@@ -217,19 +252,17 @@ std::unique_ptr<BrowserExport> startBrowserExport(Format format, SV input, SV la
     }
 }
 
-string exportDocx(SV markdown, SV language, SV eastAsian) {
+string exportDocx(SV markdown, SV language, SV eastAsian, DocxTarget target) {
     @autoreleasepool {
         Scratch scratch;
         NSString* dir = utf8(scratch.path);
         writeInput([dir stringByAppendingPathComponent:@"input.md"], markdown);
         run(dir, @"/usr/bin/env", @[@"pandoc", @"--sandbox", @"--from=gfm-raw_html", @"--to=docx",
              @"-M", [@"lang=" stringByAppendingString:utf8(language)], @"--output=result.docx", @"input.md"]);
-        run(dir, @"/usr/bin/unzip", @[@"-oq", @"result.docx", @"word/styles.xml", @"word/settings.xml"]);
-        if (language == "ja-JP" || language == "zh-CN" || language == "zh-TW" || language == "ko-KR")
-            eastAsian = language;
-        localize([dir stringByAppendingPathComponent:@"word/styles.xml"], language, eastAsian, true);
-        localize([dir stringByAppendingPathComponent:@"word/settings.xml"], language, eastAsian, false);
-        run(dir, @"/usr/bin/zip", @[@"-qX", @"result.docx", @"word/styles.xml", @"word/settings.xml"]);
+        NSArray* parts = @[@"result.docx", @"word/styles.xml", @"word/settings.xml", @"word/theme/theme1.xml"];
+        run(dir, @"/usr/bin/unzip", [@[@"-oq"] arrayByAddingObjectsFromArray:parts]);
+        localize(dir, language, eastAsian, target);
+        run(dir, @"/usr/bin/zip", [@[@"-qX"] arrayByAddingObjectsFromArray:parts]);
         NSData* data = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"result.docx"]];
         if (!data.length) throw std::runtime_error("DOCX を読み込めません");
         return string(static_cast<const char*>(data.bytes), data.length);

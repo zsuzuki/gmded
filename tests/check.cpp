@@ -246,6 +246,55 @@ static void inputTests() {
     CHECK(e.exiting);
 }
 
+static void wordTests() {
+    Editor e;
+    e.resize(80,24);
+    auto& d = e.doc;
+    d = Document("👩‍💻私は東京に住む。\n\n  foo_bar.baz\n東京に行く");
+    d.wrap = 5; // A soft wrap may fall inside a word.
+    d.cursor = {0,d[0].text.find("京")};
+    keys(e,"\033@");
+    auto [a,b] = d.region();
+    CHECK(d.slice(a,b) == "東京");
+    keys(e,"\007\033b");
+    CHECK(d.cursor == a && !d.mark);
+    keys(e,"\006\033f");
+    CHECK(d.cursor == b);
+    keys(e,"\002\033b");
+    CHECK(d.cursor == a);
+    keys(e,"\030 \033f");
+    CHECK(d.mark == a && d.cursor == b);
+    keys(e,"\007\033f");
+    CHECK(d.slice(b,d.cursor) == "に");
+    keys(e,"\033f");
+    CHECK(d.cursor == Pos{0,d[0].text.find("。")});
+    keys(e,"\033f");
+    CHECK(d.cursor == Pos{2,9}); // Skip punctuation, blank lines and indentation.
+    keys(e,"\033f\033b");
+    CHECK(d.cursor == Pos{2,10});
+    keys(e,"\033b\033b");
+    CHECK(d.cursor == Pos{0,d[0].text.find("住む")});
+    CHECK(!d.dirty() && !d.undo());
+
+    d.cursor = {3,0};
+    keys(e,"\033d");
+    CHECK(d[3].text == "に行く" && d.word({3,0},1) == Pos{3,3});
+    CHECK(d.undo() && d.word({3,0},1) == Pos{3,6});
+    keys(e,"\033f\033\177");
+    CHECK(d[3].text == "に行く");
+    CHECK(d.undo());
+    d.cursor = {3,6};
+    keys(e,"\027");
+    CHECK(d[3].text == "に行く");
+
+    d = Document("が、東京 foo_bar.baz");
+    CHECK(d.word({},-1) == Pos{} && d.word(d.end(),1) == d.end());
+    CHECK(d.word({},1) == Pos{0,6});
+    CHECK(d.word({0,6},1) == Pos{0,d[0].text.find(" ")});
+    CHECK(d.word(d.end(),-1) == Pos{0,d[0].text.find("baz")});
+    CHECK(d.word({0,d[0].text.find("foo")},1) == Pos{0,d[0].text.find(".")});
+}
+
 static void listTests() {
     Editor e;
     e.resize(80, 24);
@@ -705,6 +754,11 @@ static void questionTests() {
     CHECK(frame.find("予定は**延期**") != SV::npos);
     q.stage = Question::Stage::Compose;
     q.models = {"one", "two"};
+    keys(e,"東京に行く\001\033f");
+    CHECK(q.draft.cursor == Pos{0,6});
+    keys(e,"\033b");
+    CHECK(q.draft.cursor == Pos{});
+    keys(e,"\013");
     keys(e,"\r");
     CHECK(!e.requesting() && !q.notice.empty());
     keys(e,"\t");
@@ -1129,7 +1183,11 @@ static void exportTests() {
     CHECK(e.doc.cursor == Pos{0,3} && e.doc.mark == Pos{0,9});
     keys(e, "\030e\020");
     CHECK(e.ui.exporting.item().format == Format::PowerPoint);
-    keys(e, "\t\016\016\r");
+    keys(e, "\t\016\r");
+    CHECK(e.ui.input == "無題.docx" && e.ui.prompt == "出力先 ja-JP Windows");
+    keys(e, "\007\030e\016\016\r");
+    CHECK(e.ui.input == "無題.docx" && e.ui.prompt == "出力先 ja-JP Mac");
+    keys(e, "\007\030e\016\016\016\r");
     CHECK(e.ui.input == "無題.pdf");
     keys(e, "\007\030es");
     CHECK(e.ui.input == "無題-slides.pdf");
@@ -1249,6 +1307,7 @@ static void bench() {
     string paragraph;
     for (int i = 0; i < 1000; ++i) paragraph += "海の見える丘を歩いた";
     load(paragraph, {0,15000});
+    measure("word / 10k chars", {meta('f')}, {meta('b')}, 1000);
     measure("10k chars/line", {Character,"海"}, {127}, 100);
     struct rusage rss{};
     getrusage(RUSAGE_SELF, &rss);
@@ -1262,6 +1321,7 @@ int main(int argc, char** argv) {
     randomEdits();
     markdownTests();
     inputTests();
+    wordTests();
     listTests();
     listIndentTests();
     numberingTests();

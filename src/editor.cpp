@@ -268,7 +268,7 @@ void Editor::key(const Key& k) {
         else if (c == 'n') {
             output.reset();
             mode = Mode::ExportPath;
-            ui.prompt = "出力先 " + ui.exporting.language();
+            ui.prompt = "出力先 " + ui.exporting.outputLabel();
             ui.message.clear();
         }
         return;

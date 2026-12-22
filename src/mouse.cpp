@@ -1,44 +1,9 @@
 #include "editor.hpp"
 
-#include <CoreFoundation/CFStringTokenizer.h>
 #include <algorithm>
 
 namespace gmd {
 namespace {
-// Use the macOS double-click word boundaries, including Japanese words
-// without spaces. CoreFoundation indexes UTF-16, while Document uses UTF-8.
-View::Hit wordAt(const Document& doc, View::Hit hit) {
-    if (hit.start == hit.end) return hit;
-    SV line = doc[hit.start.line].text;
-    auto text = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(line.data()),
-                                        line.size(), kCFStringEncodingUTF8, false);
-    if (!text) return hit;
-    auto tokenizer = CFStringTokenizerCreate(nullptr, text, CFRangeMake(0, CFStringGetLength(text)),
-                                              kCFStringTokenizerUnitWordBoundary, nullptr);
-    if (tokenizer) {
-        CFIndex index = 0;
-        for (unsigned char c : line.substr(0, hit.start.byte))
-            if ((c & 0xc0) != 0x80) index += c >= 0xf0 ? 2 : 1;
-        if (CFStringTokenizerGoToTokenAtIndex(tokenizer, index) != kCFStringTokenizerTokenNone) {
-            auto range = CFStringTokenizerGetCurrentTokenRange(tokenizer);
-            auto byte = [&](CFIndex n) {
-                CFIndex size = 0;
-                CFStringGetBytes(text, CFRangeMake(0,n), kCFStringEncodingUTF8, 0, false, nullptr, 0, &size);
-                return static_cast<size_t>(size);
-            };
-            if (range.location >= 0 && range.length > 0) {
-                hit.start.byte = std::min(hit.start.byte, byte(range.location));
-                hit.end.byte = std::max(hit.end.byte, byte(range.location + range.length));
-                hit.start = doc.snap(hit.start);
-                hit.end = doc.snap(hit.end);
-            }
-        }
-        CFRelease(tokenizer);
-    }
-    CFRelease(text);
-    return hit;
-}
-
 // A source span may be shorter or longer than its displayed glyph (bullets,
 // table padding, entities). A purely decorative span uses the nearest edge.
 View::Hit sourceHit(const Document& doc, size_t i, const Rich& r, size_t a, size_t b) {
@@ -119,10 +84,10 @@ void View::scroll(const Document& d, const UI& ui, int direction) {
 }
 
 void Editor::selectWord(View::Hit hit) {
-    auto span = wordAt(doc, hit);
-    if (span.start == span.end) return;
-    doc.mark = span.start;
-    doc.cursor = span.end;
+    if (hit.start == hit.end) return;
+    auto [start, end] = doc.wordRange(hit.start);
+    doc.mark = start;
+    doc.cursor = std::max(end, hit.end); // Preserve a multi-character source span, e.g. &amp;.
 }
 
 void Editor::mouseKey(const Key& k) {

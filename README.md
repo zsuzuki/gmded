@@ -135,7 +135,8 @@ Enter で送信すると、`/v1/chat/completions` に引用の扱いを示す指
 | キー | 形式 | `原稿.md` の出力先候補 | 書き出しに必要なもの |
 | --- | --- | --- | --- |
 | `h` | HTML | `原稿.html` | 追加なし |
-| `d` | Word（DOCX） | `原稿.docx` | Pandoc |
+| `d` | Word（DOCX）Windows 向け | `原稿.docx` | Pandoc |
+| `m` | Word（DOCX）Mac 向け | `原稿.docx` | Pandoc |
 | `p` | PDF（A4縦） | `原稿.pdf` | Google Chrome |
 | `s` | Marp スライド PDF | `原稿-slides.pdf` | Google Chrome、Marp CLI |
 | `x` | Marp PowerPoint | `原稿.pptx` | Google Chrome、Marp CLI |
@@ -158,7 +159,16 @@ Google Chrome を `/Applications` または `~/Applications` にインストー�
 ### HTML と DOCX
 
 - HTML は MD4C で変換し、言語を `<html lang="ja-JP">` などに設定します。ライト・ダーク表示と印刷用の CSS を内蔵します。画像は参照のままです。相対パスは出力先が基準になり、外部サイトの画像読み込みは制限されます。
-- DOCX は書き出し時だけ [Pandoc](https://pandoc.org/) を起動します。未導入なら `brew install pandoc` で追加できます。日本語は文書の言語と Word の東アジア言語を `ja-JP` にし、東アジア用フォントにヒラギノ角ゴシック（Hiragino Sans）を指定します。フォントは埋め込まれないため、他の環境では代替フォントになることがあります。Pandoc を `--sandbox` で実行するため、ファイルや URL を参照する画像は埋め込みません。
+- DOCX は書き出し時だけ [Pandoc](https://pandoc.org/) を起動します。未導入なら `brew install pandoc` で追加できます。Pandoc を `--sandbox` で実行するため、ファイルや URL を参照する画像は埋め込みません。
+- 日本語の DOCX を Windows で開く場合は `C-x e d`（游ゴシック）、Mac で開く場合は `C-x e m`（ヒラギノ角ゴシック）を選びます。どちらも文書の言語と Word の東アジア言語は `ja-JP` です。両方を残すときは出力先でファイル名を変えてください。
+- Word のスタイルとテーマには、言語と対象 OS に合わせて下表のフォント名を指定します。フォントは埋め込みません。指定したフォントがない環境では代替フォントが使われるため、見た目を固定して渡す場合は PDF が向いています。
+
+| 東アジア言語 | Windows 向け（`d`） | Mac 向け（`m`） |
+| --- | --- | --- |
+| 日本語 | Yu Gothic | Hiragino Sans |
+| 簡体字中国語 | Microsoft YaHei | PingFang SC |
+| 繁体字中国語 | Microsoft JhengHei | PingFang TC |
+| 韓国語 | Malgun Gothic | Apple SD Gothic Neo |
 
 ## キー操作
 
@@ -188,12 +198,13 @@ macos-option-as-alt = true
 | `C-g` | 検索・マーク・入力待ちをキャンセル |
 | `C-f` / `C-b` / `C-n` / `C-p` | 右 / 左 / 下 / 上。矢印キーも使えます |
 | `C-a` / `C-e` | 原文の行頭 / 行末 |
-| `M-b` / `M-f` | 前 / 次の単語 |
+| `M-b` / `M-f` | 単語の先頭へ戻る / 末尾へ進む。日本語は `M-@` と同じ macOS の単語判定を使います |
 | `M-@` | ダブルクリックと同じ方法でカーソル位置の単語を選択。行末では直前の文字を基準にします。Esc を押して離してから `@` でも入力できます |
 | `M-<` / `M->` | 文書の先頭 / 末尾 |
 | `M-v` / `C-v` / `C-l` | 前ページ / 次ページ / カーソル行を中央に表示 |
 | `C-s` / `C-r` | 前方 / 後方にインクリメンタル検索。再度押すと次の一致へ。Enter で確定、`C-g` で元の位置へ |
-| `C-d` / Backspace / `M-d` | 右の文字 / 左の文字 / 次の単語を削除 |
+| `C-d` / Backspace | 右の文字 / 左の文字を削除 |
+| `M-Backspace` / `M-d` | `M-b` / `M-f` で移動する範囲を切り取り |
 | `C-k` / `C-u` | 行末 / 行頭まで切り取り。行末の `C-k` は改行を切り取り、連続実行するとまとめて保持 |
 | `C-x Space` または `C-@` | マーク設定。そのまま移動して範囲選択。`C-Space` が macOS の入力ソース切り替えに割り当てられていても `C-x Space` は使えます |
 | `C-x h` | 全選択 |

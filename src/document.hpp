@@ -55,6 +55,8 @@ class Document {
     mutable Layout cached;
     mutable uint64_t cachedId = 0;
     mutable int cachedWidth = 0;
+    mutable uint64_t wordLineId = 0;
+    mutable std::vector<size_t> wordBreaks;
 
     void updateFences(size_t begin, size_t end);
     Pos replace(Pos start, Pos end, SV text);
@@ -100,6 +102,7 @@ public:
     Stop here() const;
     Pos snap(Pos p) const;
     Pos step(Pos p, int direction) const;
+    std::pair<Pos, Pos> wordRange(Pos p) const;
     Pos word(Pos p, int direction) const;
     Pos vertical(Pos p, int direction, int x) const;
     void edit(Pos start, Pos end, std::string text, bool merge = false,

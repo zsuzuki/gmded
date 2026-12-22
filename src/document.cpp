@@ -1,5 +1,6 @@
 #include "document.hpp"
 
+#include <CoreFoundation/CFStringTokenizer.h>
 #include <algorithm>
 #include <stdexcept>
 
@@ -179,15 +180,60 @@ Pos Document::step(Pos p, int direction) const {
     return p;
 }
 
+// CoreFoundation's double-click tokens include spaces and punctuation. Convert
+// consecutive UTF-16 ranges to UTF-8 offsets without rescanning the prefix.
+static void findWordBreaks(SV line, std::vector<size_t>& breaks) {
+    breaks.clear();
+    auto text = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(line.data()),
+                                        line.size(), kCFStringEncodingUTF8, false);
+    if (!text) return;
+    auto tokenizer = CFStringTokenizerCreate(nullptr, text, CFRangeMake(0, CFStringGetLength(text)),
+                                              kCFStringTokenizerUnitWordBoundary, nullptr);
+    if (tokenizer) {
+        breaks.push_back(0);
+        while (CFStringTokenizerAdvanceToNextToken(tokenizer) != kCFStringTokenizerTokenNone) {
+            auto range = CFStringTokenizerGetCurrentTokenRange(tokenizer);
+            CFIndex bytes = 0;
+            CFStringGetBytes(text, range, kCFStringEncodingUTF8, 0, false, nullptr, 0, &bytes);
+            breaks.push_back(breaks.back() + bytes);
+        }
+        CFRelease(tokenizer);
+    }
+    CFRelease(text);
+}
+
+std::pair<Pos, Pos> Document::wordRange(Pos p) const {
+    const auto& line = lines[p.line];
+    if (p.byte == line.text.size()) return {p, p};
+    // Tokenize lazily and keep just the last logical line, independent of wrapping.
+    if (wordLineId != line.version) {
+        findWordBreaks(line.text, wordBreaks);
+        wordLineId = line.version;
+    }
+    auto end = std::upper_bound(wordBreaks.begin(), wordBreaks.end(), p.byte);
+    if (end == wordBreaks.end()) return {p, step(p, 1)};
+    return {snap({p.line, end[-1]}), snap({p.line, *end})};
+}
+
 Pos Document::word(Pos p, int direction) const {
-    bool found = false;
+    std::optional<Pos> limit;
     for (;;) {
         Pos q = step(p, direction);
         if (q == p) break;
-        bool wordChar = p.line == q.line && isWord(SV(lines[p.line].text).substr(std::min(p.byte, q.byte)));
-        if (found && !wordChar) break;
-        found = wordChar;
+        Pos glyph = std::min(p, q);
+        SV line = lines[p.line].text;
+        if (p.line != q.line || !isWord(line.substr(glyph.byte))) {
+            if (limit) break;
+        } else if (!limit) {
+            // Keep Emacs-style separators (e.g. foo.bar) even inside a macOS token.
+            if (layout(p.line).ascii) limit = Pos{p.line, direction < 0 ? 0 : line.size()};
+            else {
+                auto [a, b] = wordRange(glyph);
+                limit = direction < 0 ? a : b;
+            }
+        }
         p = q;
+        if (p == limit) break;
     }
     return p;
 }

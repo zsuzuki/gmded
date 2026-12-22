@@ -130,6 +130,11 @@ string ExportMenu::label() const {
     return (choice ? "言語 " : "自動 ") + language();
 }
 
+string ExportMenu::outputLabel() const {
+    if (item().format != Format::Docx) return language();
+    return language() + (item().target == DocxTarget::Windows ? " Windows" : " Mac");
+}
+
 string exportHTML(SV markdown, SV title, SV language) {
     string out = "<!doctype html>\n<html lang=\"" + string(language) + "\">\n<head>\n"
         "<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
@@ -191,7 +196,7 @@ void Editor::exportKey(int code) {
     }
     menu.active = false;
     mode = Mode::ExportPath;
-    ui.prompt = "出力先 " + menu.language();
+    ui.prompt = "出力先 " + menu.outputLabel();
     fs::path dest(file.name.empty() ? "無題" : file.name);
     dest.replace_extension();
     if (menu.item().format == Format::SlidePDF) dest += "-slides";
@@ -228,7 +233,7 @@ void Editor::writeExport(bool confirmed) {
         auto lang = menu.language();
         auto format = menu.item().format;
         string result;
-        if (format == Format::Docx) result = exportDocx(markdown, lang, menu.eastAsian);
+        if (format == Format::Docx) result = exportDocx(markdown, lang, menu.eastAsian, menu.item().target);
         else if (format == Format::HTML || format == Format::PDF)
             result = exportHTML(markdown, fs::path(output->name).stem().string(), lang);
         else result = slideSource(markdown, lang);
@@ -238,7 +243,7 @@ void Editor::writeExport(bool confirmed) {
             return;
         }
         output->save(result);
-        ui.message = "書き出しました  " + lang + "  " + output->name;
+        ui.message = "書き出しました  " + menu.outputLabel() + "  " + output->name;
     } catch (const std::exception& e) {
         ui.message = e.what();
     }

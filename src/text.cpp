@@ -53,6 +53,7 @@ void Layout::reset(SV s, int wrap) {
     stops.clear();
     int row = 0, x = 0, col = 0;
     auto breaks = graphemeBreaks(s);
+    ascii = breaks.empty();
     for (size_t i = 0, j; i < s.size(); i = j) {
         j = i + 1;
         if (!breaks.empty()) while (j < s.size() && !breaks[j]) ++j;
