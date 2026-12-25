@@ -19,6 +19,8 @@ public:
     Document::SavedRegion source;
     Document draft;
     std::string quote, answer, notice;
+    SV targetLang; // Empty for general questions and dictionary lookups.
+    bool translating() const { return !targetLang.empty(); }
     std::vector<std::string> models;
     size_t selected = 0;
     bool visible = true, prefix = false;

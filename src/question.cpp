@@ -13,16 +13,34 @@ void Editor::context(bool insertOnly) {
         ui.message = ui.insert.openContext(doc, killBuffer);
         return;
     }
+    openQuestion(false);
+}
+
+void Editor::openQuestion(bool translate) {
     if (requesting()) {
         ui.message = "oMLX に問い合わせ中です。C-x q で表示できます";
         return;
     }
+    auto [a,b] = doc.region();
     if (a == b) {
-        a = {i, 0};
-        b = {i, line.text.size()};
+        a = {doc.cursor.line, 0};
+        b = {a.line, doc[a.line].text.size()};
     }
-    ui.question = std::make_unique<Question>(doc, a, b);
-    ui.question->draft.wrap = doc.wrap;
+    auto q = std::make_unique<Question>(doc, a, b);
+    if (translate) {
+        if (q->quote.find_first_not_of(" \r\n\t") == SV::npos) {
+            ui.message = "翻訳する文章を選択するか、本文のある行に移動してください";
+            return;
+        }
+        if (q->quote.find("<|plamo:") != SV::npos) {
+            ui.message = "原文に PLaMo の予約文字列 <|plamo: が含まれています";
+            return;
+        }
+        std::string eastAsian;
+        q->targetLang = recognizeLanguage(q->quote, eastAsian) == "ja-JP" ? "en" : "ja";
+    }
+    q->draft.wrap = doc.wrap;
+    ui.question = std::move(q);
 }
 
 bool Editor::advanceQuestion() {
@@ -49,7 +67,10 @@ void Editor::questionKey(const Key& k) {
             doc.mark.reset();
         } else if (c == 'i' && q.stage == Question::Stage::Answer) {
             if (q.answer.find_first_not_of(" \t\r\n") == SV::npos) q.notice = "反映できる回答がありません";
-            else q.apply = Apply::Below;
+            else if (q.translating()) {
+                q.apply = Apply::Replace;
+                applyAnswer();
+            } else q.apply = Apply::Below;
         } else if (q.composing() && c == 'u') q.draft.undo();
         else if (q.composing() && c == 'r') q.draft.redo();
         return;
@@ -57,7 +78,7 @@ void Editor::questionKey(const Key& k) {
     if (c == ctrl('x')) { q.draft.stopTyping(); q.prefix = true; return; }
     if (c == meta('w') && !q.answer.empty()) {
         killBuffer = {doc.normalize(q.answer)};
-        q.notice = "回答をコピーしました";
+        q.notice = q.translating() ? "訳文をコピーしました" : "回答をコピーしました";
         return;
     }
     q.key(k, killBuffer.text);
@@ -69,7 +90,7 @@ void Editor::applyAnswer() {
     q.apply = Question::Apply::None;
     auto range = doc.resolve(q.source);
     if (!range || q.draft.normalize(doc.slice(range->first, range->second)) != q.quote) {
-        q.notice = "引用箇所が変わったため反映できません。M-w でコピーできます";
+        q.notice = "原文が変わったため反映できません。M-w でコピーできます";
         return;
     }
     auto [a, b] = *range;
@@ -89,12 +110,13 @@ void Editor::applyAnswer() {
     q.notice.clear();
     q.visible = false;
     view.recenter();
-    ui.message = replace ? "引用部分を回答で置き換えました。C-x u で元に戻す"
-                         : "引用の下に回答を挿入しました。C-x u で元に戻す";
+    if (q.translating()) ui.message = "原文を訳文で置き換えました。C-x u で元に戻す";
+    else ui.message = replace ? "引用部分を回答で置き換えました。C-x u で元に戻す"
+                              : "引用の下に回答を挿入しました。C-x u で元に戻す";
 }
 
 void Question::submit() {
-    if (draft.contents().find_first_not_of(" \r\n\t") == SV::npos) {
+    if (!translating() && draft.contents().find_first_not_of(" \r\n\t") == SV::npos) {
         notice = "質問を入力してください";
         return;
     }
@@ -108,9 +130,15 @@ void Question::submit() {
 
 SV Question::controls() const {
     if (apply != Apply::None) return "↑ ↓ / C-p C-n 選択   Enter 確定   C-g 戻る";
+    if (translating() && stage == Stage::Answer) {
+        if (prefix) return "C-x   i 訳文で置き換え   q 本文へ   C-g 閉じる";
+        return "C-x i 訳文で置き換え  M-w コピー  Enter 訳先変更  C-x q 本文へ  C-g 閉じる";
+    }
     if (prefix && stage == Stage::Answer) return "C-x   i 本文に反映   q 本文へ   C-g 閉じる";
     if (prefix) return "C-x   q 本文へ   C-g 閉じる";
     if (submitAfterLoad) return "モデル確認後に送信   C-g 中止";
+    if (translating() && composing()) return "← → 訳先   Enter 翻訳   Tab モデル   C-x q 本文へ   C-g 閉じる";
+    if (translating() && stage == Stage::Failed) return "Enter 戻る   C-r モデル再読込   C-g 閉じる";
     if (composing()) return "Enter 送信   C-j 改行   Tab モデル   C-x q 本文へ   C-g 閉じる";
     if (stage == Stage::Failed) return "Enter 再編集   C-r モデル再読込   C-g 閉じる";
     if (stage == Stage::Streaming) return "生成中   ↑ ↓ スクロール   C-x q 本文へ   C-g 中止";
@@ -122,6 +150,7 @@ void Question::key(const Key& k, SV yank) {
     if (submitAfterLoad) return;
     if (c == ctrl('r') && !running()) {
         models.clear();
+        if (translating()) answer.clear();
         selected = 0;
         offset = 0;
         notice.clear();
@@ -131,7 +160,7 @@ void Question::key(const Key& k, SV yank) {
     int dy = 0;
     if (c == PageDown || c == ctrl('v')) dy = pageSize;
     if (c == PageUp || c == meta('v')) dy = -pageSize;
-    if (!composing()) {
+    if (!composing() || translating()) {
         if (c == Down || c == ctrl('n')) dy = 1;
         if (c == Up || c == ctrl('p')) dy = -1;
         if (c == Home || c == meta('<')) dy = -maxOffset;
@@ -144,6 +173,7 @@ void Question::key(const Key& k, SV yank) {
     }
     if (!composing()) {
         if (stage != Stage::Streaming && (c == '\r' || c == 'r')) {
+            if (translating()) answer.clear();
             stage = models.empty() ? Stage::Models : Stage::Compose;
             notice.clear();
             offset = 0;
@@ -152,14 +182,20 @@ void Question::key(const Key& k, SV yank) {
     }
     if (!k.printable()) draft.stopTyping();
     notice.clear();
+    if (c == '\r') { submit(); return; }
+    if (c == '\t' || c == BackTab) {
+        if (!models.empty()) selected = (selected + (c == BackTab ? models.size() - 1 : 1)) % models.size();
+        return;
+    }
+    if (translating()) {
+        if (c == Left || c == Right || c == ctrl('b') || c == ctrl('f'))
+            targetLang = targetLang == "ja" ? "en" : "ja";
+        return;
+    }
     auto& p = draft.cursor;
     const Pos start{p.line,0}, end{p.line,draft[p.line].text.size()};
     switch (c) {
-    case '\r': submit(); break;
     case '\n': draft.insert("\n"); break;
-    case '\t': case BackTab:
-        if (!models.empty()) selected = (selected + (c == BackTab ? models.size() - 1 : 1)) % models.size();
-        break;
     case ctrl('a'): case Home: p = start; break;
     case ctrl('e'): case End: p = end; break;
     case ctrl('b'): case Left: p = draft.step(p, -1); break;

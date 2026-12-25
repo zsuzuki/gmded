@@ -221,8 +221,9 @@ string View::footer(const Document& d, const UI& ui) {
         int gap = cols - width(bar.text) - width(pos);
         string hints;
         if (ui.exporting.job) hints = "書き出し中  C-g 中止";
-        else if (ui.question) hints = ui.question->running() ? "oMLX 通信中   C-x q" : "C-x q 質問画面";
-        else if (d.mark) hints = *d.mark == d.cursor ? "マーク設定中" : "C-x i 編集・質問   C-x d 辞書";
+        else if (ui.question) hints = ui.question->running() ? "oMLX 通信中   C-x q" :
+                                      ui.question->translating() ? "C-x q 翻訳画面" : "C-x q 質問画面";
+        else if (d.mark) hints = *d.mark == d.cursor ? "マーク設定中" : "C-x i 編集・質問   C-x T 翻訳   C-x d 辞書";
         else if (auto suggestion = InsertMenu::suggestion(d); !suggestion.empty()) hints = suggestion;
         else if (gap >= 49) hints = "C-x C-s 保存  C-x C-c 終了  C-x C-h / F1 ヘルプ";
         else if (gap >= 44) hints = "C-x C-s 保存  C-x C-c 終了  C-x C-h ヘルプ";
@@ -361,7 +362,8 @@ static constexpr std::pair<SV, SV> entries[] = {
         {"C-x i", "表・コードの操作 / 選択範囲か現在行を引用して oMLX に質問"},
         {"回答画面で C-x i", "引用の下に回答を挿入 / 引用部分を回答で置き換え"},
         {"C-x I (Shift+i)", "本文の次の行に表・コードブロックを挿入"},
-        {"C-x q", "質問画面と本文を切り替え。C-g で質問を閉じる"},
+        {"C-x T (Shift+t)", "選択範囲か現在行を翻訳。← → で訳先、Enter で翻訳、C-x i で置き換え"},
+        {"C-x q", "質問・翻訳画面と本文を切り替え。C-g で閉じる"},
         {"クリック / ドラッグ", "カーソル移動 / 範囲選択。ホイールでスクロール"},
         {"M-@ / ダブルクリック", "カーソル位置の単語を選択。日本語も macOS の単語判定を使用"},
         {"トリプルクリック", "原文1行を選択。Shift + ドラッグは Ghostty の選択"},
@@ -432,7 +434,7 @@ string View::draw(const Document& d, const UI& ui) {
         out += move(0, y) + "\033[2K" + screen[y];
     }
     previous.swap(screen);
-    if (ui.help || ui.dictionary || ui.exporting.active || (asking ? !ui.question->composing() : !cursorVisible))
+    if (ui.help || ui.dictionary || ui.exporting.active || (asking ? ui.question->translating() || !ui.question->composing() : !cursorVisible))
         out += "\033[?25l";
     else out += move(cx, cy) + "\033[?25h";
     return out + "\033[?2026l";

@@ -40,6 +40,7 @@ class Editor {
     bool continueList();
     bool indentList(bool deeper);
     void context(bool insertOnly);
+    void openQuestion(bool translate);
     void questionKey(const Key&);
     void applyAnswer();
 public:

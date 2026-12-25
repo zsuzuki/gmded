@@ -1,4 +1,4 @@
-"""Exercise questions and dictionary lookups with loopback-only HTTP responses."""
+"""Exercise questions, translations and dictionary lookups with loopback-only HTTP responses."""
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,7 +13,10 @@ from pty_test import Session, QUIT, SAVE
 
 ASK = b"\x18i"
 SWITCH = b"\x18q"
+TRANSLATE = b"\x18T"
+PLAMO = "pfnet/PLaMo-3-Translate-31b-MLX-4bit"
 MODELS = [
+    {"id": PLAMO, "loaded": True, "model_type": "llm", "last_access": 11},
     {"id": "offline", "loaded": False, "last_access": 8},
     {"id": "embed", "loaded": True, "model_type": "embedding", "last_access": 9},
     {"id": "draft", "loaded": True, "is_helper": True, "last_access": 10},
@@ -56,6 +59,8 @@ class LocalOMLX(BaseHTTPRequestHandler):
             self.send_header("Location", "/must-not-follow")
             self.end_headers()
             return
+        if self.server.mode == "length":
+            return self.reply({"choices": [{"message": {"content": "途中"}, "finish_reason": "length"}]})
         if self.server.mode == "json":
             return self.reply({"choices": [{"message": {"content": self.server.answer}}]})
         self.send_response(200)
@@ -195,6 +200,63 @@ class QuestionIntegration(unittest.TestCase):
         self.assertIn("該当する記事がありません".encode(), s.step(b"\x1b[D"))
         self.assertIn("[macOS辞書]".encode(), s.step(b"\x02"))
         s.finish(b"\r" + QUIT)
+
+    def test_translate_selection_and_undo(self):
+        self.server.mode = "json"
+        self.server.answer = "First\nSecond"
+        s = self.session()
+        s.send(b"\x0e\x06\x18 \x0e\x06" + TRANSLATE)
+        preview = s.read(PLAMO.encode())
+        self.assertIn("訳先   英語".encode(), preview)
+        self.assertEqual(self.server.paths, ["/v1/models/status"])
+        s.send(b"\r")
+        s.read("C-x i 訳文で置き換え".encode())
+        req = self.server.posted
+        self.assertEqual(req["model"], PLAMO)
+        self.assertEqual(req["messages"], [{"role": "user", "content": "んだところ\n二行"}])
+        self.assertEqual(req["chat_template_kwargs"], {"target_lang": "en"})
+        self.assertEqual(req["temperature"], 0)
+        self.assertEqual(req["stop"], ["<|plamo:tag|>", "<|plamo:bos|>"])
+        self.assertEqual(self.server.paths, ["/v1/models/status", "/v1/chat/completions"])
+        s.step(ASK + SAVE)
+        self.assertEqual(self.path.read_bytes(), "outside\r\n選First\r\nSecond目\r\nother text".encode())
+        s.step(b"\x18u" + SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_bytes(), self.source.encode())
+
+    def test_translate_line_reload_and_switch_target(self):
+        self.server.mode = "json"
+        self.server.models = MODELS[1:]
+        s = self.session()
+        s.send(b"\x06" + TRANSLATE + b"\r")
+        s.read("PLaMo 3 Translate をロード".encode())
+        self.assertEqual(self.server.paths, ["/v1/models/status"])
+        self.server.models = MODELS
+        s.send(b"\x12")
+        s.read(PLAMO.encode())
+        self.assertIn("訳先   英語".encode(), s.step(b"\x1b[C"))
+        self.assertIn("訳先   日本語".encode(), s.step(b"\x1b[D"))
+        s.send(b"\r")
+        s.read("C-x i 訳文で置き換え".encode())
+        self.assertEqual(self.server.posted["messages"], [{"role": "user", "content": "outside"}])
+        self.assertEqual(self.server.posted["chat_template_kwargs"], {"target_lang": "ja"})
+        s.step(SWITCH + b"X" + SWITCH)
+        self.assertIn("反映できません".encode(), s.step(ASK))
+        s.step(b"\x07\x18u" + SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_bytes(), self.source.encode())
+
+    def test_translation_cancel_and_truncation(self):
+        s = self.session()
+        s.send(TRANSLATE + b"\r")
+        s.read("最初の回答".encode())
+        s.step(b"\x07")
+        self.server.mode = "length"
+        s.send(TRANSLATE + b"\r")
+        s.read("訳文が出力上限".encode())
+        s.step(ASK + b"\x07" + SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_bytes(), self.source.encode())
 
     def test_current_line_without_selection(self):
         self.server.mode = "json"
