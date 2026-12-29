@@ -3,6 +3,7 @@
 #include "markdown.hpp"
 #include "dictionary.hpp"
 #include "export.hpp"
+#include "file.hpp"
 #include "insert.hpp"
 #include "question.hpp"
 #include <unordered_map>
@@ -11,12 +12,14 @@ namespace gmd {
 struct UI {
     std::string filename, message, prompt, input;
     size_t inputByte = 0;
+    PathCompletion completion;
     bool help = false;
     int helpOffset = 0;
     std::optional<std::pair<Pos, Pos>> match;
     InsertMenu insert;
     ExportMenu exporting;
     std::unique_ptr<DictionaryLookup> dictionary;
+    ModelStatus model;
     std::unique_ptr<Question> question;
 };
 
@@ -50,7 +53,7 @@ class View {
     void overlay(std::string& row, int x, int w, const Rich& text) const;
     void dictionaryPopup(std::vector<std::string>& screen, DictionaryLookup& lookup) const;
     void popup(std::vector<std::string>& screen, SV heading, const std::vector<std::string>& items,
-               int index, int x, int firstY, int height) const;
+               int index, int x, int firstY, int height, int maxWidth = 32) const;
     void insertPopup(std::vector<std::string>& screen, const InsertMenu&) const;
     void documentPage(std::vector<std::string>& screen, const Document&, const UI&);
 public:
@@ -65,6 +68,7 @@ public:
     int maxHelpOffset() const;
     void recenter() { center = true; }
     void invalidate() { cache.clear(); previous.clear(); }
+    void resetDocument();
     std::string draw(const Document&, const UI&);
 };
 }

@@ -22,6 +22,7 @@ EXE = str(Path(sys.argv.pop(1) if len(sys.argv) > 1 else "./gmded").resolve())
 FRAME = b"\x1b[?2026l"
 QUIT = b"\x18\x03"
 SAVE = b"\x18\x13"
+OPEN = b"\x18\x06"
 AS = b"\x18\x17"
 EXPORT = b"\x18e"
 
@@ -85,7 +86,9 @@ class Integration(unittest.TestCase):
         self.path = Path(tmp.name) / "日記.md"
 
     def session(self, *paths):
-        s = Session(*paths)
+        # Keep general editor tests independent of the user's local oMLX.
+        with patch.dict(os.environ, GMDED_OMLX_PORT="0"):
+            s = Session(*paths)
         self.addCleanup(s.close)
         return s
 
@@ -132,6 +135,93 @@ class Integration(unittest.TestCase):
         self.assertIn("新規保存先".encode(), s.step(QUIT + b"y"))
         s.finish(str(self.path) + "\r")
         self.assertEqual(self.path.read_text(), "# テスト\n👩‍💻猫")
+
+    def test_open_completion_and_switch(self):
+        self.path.write_text("old\nobsolete")
+        folder = self.path.parent / "原稿 1"
+        folder.mkdir()
+        (folder / "旅日記A.md").write_text("first")
+        second = folder / "旅日記B.md"
+        second.write_bytes(b"second\r\nnew")
+        (folder / ".secret").write_text("hidden")
+        with patch.dict(os.environ, HOME=str(self.path.parent)):
+            s = self.session(self.path)
+        self.assertIn(b"Tab", s.step(OPEN))
+        self.assertIn("~/原稿 1/".encode(), s.step("~/原\t"))
+        choices = s.step("\t")
+        self.assertIn("~/原稿 1/旅日記".encode(), choices)
+        self.assertIn("旅日記A.md".encode(), choices)
+        self.assertIn("旅日記B.md".encode(), choices)
+        self.assertNotIn(b".secret", choices)
+        self.assertIn("~/原稿 1/旅日記A.md".encode(), s.step(b"\t"))
+        self.assertIn("~/原稿 1/旅日記B.md".encode(), s.step(b"\x1b[Z"))
+        frame = s.step(b"\r")
+        self.assertIn(b"second", frame)
+        self.assertIn(b"new", frame)
+        self.assertNotIn(b"obsolete", frame)
+        s.step(b"!" + SAVE)
+        s.finish()
+        self.assertEqual(second.read_bytes(), b"!second\r\nnew")
+        self.assertEqual(self.path.read_text(), "old\nobsolete")
+
+    def test_open_retry_cancel_and_discard(self):
+        self.path.write_text("original")
+        target = self.path.with_name("next.md")
+        target.write_bytes(b"bad\x00")
+        s = self.session(self.path)
+        s.step("edit")
+        self.assertIn("補完候補がありません".encode(), s.step(OPEN + os.fsencode(target) + b"xxx\t"))
+        self.assertIn("見つかりません".encode(), s.step(b"\r"))
+        self.assertIn("変更を保存".encode(), s.step(b"\x7f" * 3 + b"\r"))
+        self.assertIn(b"UTF-8", s.step(b"n"))
+        s.step(b"\x07")
+        self.assertIn(b"original", s.step(b"\x18u"))
+        target.write_text("replacement")
+        cmd = OPEN + os.fsencode(target) + b"\r"
+        s.step(b"dirty" + cmd + b"\x07")
+        self.assertIn("変更を保存".encode(), s.step(cmd))
+        self.assertIn(b"replacement", s.step(b"n"))
+        self.assertIn("これ以上戻せません".encode(), s.step(b"\x18u"))
+        s.finish()
+        self.assertEqual(self.path.read_text(), "original")
+
+    def test_open_directory_and_save_as_completion(self):
+        for name in ("資料あ", "資料い"):
+            (self.path.parent / name).mkdir()
+        folder = self.path.parent / "資料い"
+        (folder / ".note.md").write_text("private")
+        with patch.dict(os.environ, HOME=str(self.path.parent)):
+            s = self.session()
+        choices = s.step(OPEN + b"~/\t")
+        self.assertIn("~/資料".encode(), choices)
+        self.assertNotIn("�".encode(), choices)
+        self.assertIn("~/資料い/".encode(), s.step(b"\x1b[A\r"))
+        self.assertIn(b".note.md", s.step(b".no\t"))
+        self.assertIn(b"private", s.step(b"\r"))
+        self.assertIn("~/資料あ/".encode(), s.step(AS + "~/資料あ\t\r".encode()))
+        s.step(b"copy.md\r")
+        self.assertIn("~/資料い/".encode(), s.step(EXPORT + b"h\x15" + "~/資料い\t\r".encode()))
+        self.assertIn("書き出しました".encode(), s.step(b"preview.html\r"))
+        s.finish()
+        self.assertEqual((self.path.parent / "資料あ" / "copy.md").read_text(), "private")
+        self.assertIn("private", (folder / "preview.html").read_text())
+
+    def test_save_before_open_and_conflict(self):
+        self.path.write_text("loaded")
+        cmd = OPEN + os.fsencode(self.path) + b"\r"
+        s = self.session()
+        self.assertIn("新規保存先".encode(), s.step(b"draft" + cmd + b"y"))
+        saved = self.path.with_name("draft.md")
+        self.assertIn(b"loaded", s.step(os.fsencode(saved) + b"\r"))
+        self.assertEqual(saved.read_text(), "draft")
+        s.step(b"!")
+        self.path.write_text("external")
+        self.assertIn("外部で変更".encode(), s.step(OPEN + os.fsencode(saved) + b"\ry"))
+        recovery = self.path.with_name("copy.md")
+        s.step(AS + os.fsencode(recovery) + b"\r")
+        s.finish()
+        self.assertEqual(recovery.read_text(), "!loaded")
+        self.assertEqual(self.path.read_text(), "external")
 
     def test_disk_conflict_and_save_as(self):
         self.path.write_text("abc")

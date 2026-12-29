@@ -1,5 +1,7 @@
 #include "file.hpp"
+#include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <copyfile.h>
 #include <cstdlib>
 #include <fcntl.h>
@@ -27,11 +29,79 @@ std::optional<struct stat> inspect(const std::string& path) {
     if (!S_ISREG(s.st_mode)) throw std::runtime_error("通常ファイルを指定してください");
     return s;
 }
+
+std::string expandHome(std::string path) {
+    if (const auto* home = std::getenv("HOME"); home && path.starts_with("~/"))
+        path.replace(0, 1, home);
+    return path;
 }
 
-File::File(std::string path) : name(std::move(path)) {
+// A byte prefix shared by sorted names can end partway through a Japanese character.
+size_t commonPrefix(const std::string& first, const std::string& last) {
+    auto mismatch = std::mismatch(first.begin(), first.end(), last.begin(), last.end());
+    size_t common = mismatch.first - first.begin();
+    Layout layout;
+    layout.reset(first, INT_MAX);
+    size_t n = layout.at(common);
+    if (layout.stops[n].byte > common) --n;
+    return layout.stops[n].byte;
+}
+}
+
+bool isDirectory(const std::string& path) {
+    std::error_code ec;
+    return fs::is_directory(expandHome(path), ec);
+}
+
+void PathCompletion::complete(std::string& path, size_t& cursor, bool backwards) {
+    if (items.empty()) {
+        if (path == "~" && cursor == 1) {
+            path += '/';
+            ++cursor;
+            return;
+        }
+        auto before = SV(path).substr(0, cursor);
+        start = before.rfind('/') + 1;
+        auto prefix = before.substr(start);
+        auto directory = start ? expandHome(path.substr(0, start)) : ".";
+        auto slash = path.find('/', cursor);
+        std::error_code ec;
+        fs::directory_iterator it(directory, ec);
+        for (; !ec && it != fs::directory_iterator{}; it.increment(ec)) {
+            auto name = it->path().filename().string();
+            if (!name.starts_with(prefix) || (prefix.empty() && name.starts_with('.')) ||
+                !validText(name) || name.find_first_of("\r\n\033") != std::string::npos) continue;
+            std::error_code error;
+            if (it->is_directory(error)) name += '/';
+            else if (slash != std::string::npos || !it->is_regular_file(error)) continue;
+            items.push_back(std::move(name));
+        }
+        if (ec) throw std::runtime_error("フォルダを読み込めません");
+        if (items.empty()) throw std::runtime_error("補完候補がありません");
+        std::sort(items.begin(), items.end());
+        // Replace just this component, keeping any following subpath intact.
+        end = slash == std::string::npos ? path.size() : slash + 1;
+        if (items.size() > 1 && !backwards) {
+            size_t length = commonPrefix(items.front(), items.back());
+            if ((cursor == path.size() || cursor == slash) && length > prefix.size()) {
+                size_t extra = length - prefix.size();
+                path.insert(cursor, items.front(), prefix.size(), extra);
+                cursor += extra;
+                end += extra;
+            }
+            return;
+        }
+    }
+    int count = static_cast<int>(items.size());
+    selected = backwards ? (selected <= 0 ? count - 1 : selected - 1) : (selected + 1) % count;
+    auto& choice = items[selected];
+    path.replace(start, end - start, choice);
+    end = cursor = start + choice.size();
+    if (count == 1) *this = {};
+}
+
+File::File(std::string path) : name(expandHome(std::move(path))) {
     if (name.empty()) return;
-    if (name.starts_with("~/") && std::getenv("HOME")) name.replace(0, 1, std::getenv("HOME"));
     if (!validText(name)) throw std::runtime_error("ファイル名が UTF-8 ではありません");
     auto absolute = fs::absolute(name);
     if (absolute.filename().empty()) throw std::runtime_error("ファイル名を指定してください");

@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from pty_test import Session, QUIT, SAVE
+from pty_test import Session, OPEN, QUIT, SAVE
 
 ASK = b"\x18i"
 SWITCH = b"\x18q"
@@ -115,12 +115,56 @@ class QuestionIntegration(unittest.TestCase):
         with patch.dict(os.environ, GMDED_OMLX_PORT=port, GMDED_OMLX_API_KEY=key, GMDED_TEST_WIKIPEDIA_PORT=port):
             s = Session(self.path)
         self.addCleanup(s.close)
+        if b"oMLX " not in s.initial:
+            s.initial += s.read(b"oMLX ")
+        self.assertEqual(self.server.paths, ["/v1/models/status"])
+        self.server.paths.clear()
         return s
 
     def open(self, key="local-test-only", *, before_ask=b"\x0e\x18 \x0e\x05"):
         s = self.session(key)
         s.send(before_ask + ASK)
         return s
+
+    def test_footer_model_selection(self):
+        s = self.session()
+        self.assertIn(b"oMLX recent", s.initial)
+        self.assertNotIn(PLAMO.encode(), s.initial)
+        s.send(ASK)
+        s.read(b"recent")
+        self.assertIn(b"oMLX older", s.step(b"\t" + SWITCH))
+        self.server.models = [dict(MODELS[-1], id="updated")]
+        s.send(SWITCH + b"\x07")
+        s.read(b"oMLX updated")
+        self.assertEqual(self.server.paths, ["/v1/models/status"] * 2)
+        s.finish()
+
+    def test_footer_long_model_and_translation(self):
+        self.server.models = [MODELS[0], dict(MODELS[-1], id="Muse-Glimmer-" + "日本語" * 20)]
+        s = self.session()
+        self.assertIn(b"oMLX Muse-Glimmer-", s.initial)
+        self.assertIn("…".encode(), s.initial)
+        self.assertIn("文字".encode(), s.initial)
+        s.send(TRANSLATE)
+        s.read(PLAMO.encode())
+        self.assertIn(b"oMLX pfnet/PLaMo", s.step(SWITCH))
+        s.finish()
+
+    def test_footer_no_chat_model(self):
+        self.server.models = [MODELS[0]]
+        s = self.session()
+        self.assertIn("oMLX 未ロード".encode(), s.initial)
+        s.finish()
+
+    def test_switch_document_closes_old_question(self):
+        s = self.open()
+        s.read(b"recent")
+        next_file = self.path.with_name("next.md")
+        next_file.write_text("replacement")
+        self.assertIn(b"replacement", s.step(SWITCH + OPEN + os.fsencode(next_file) + b"\r"))
+        self.assertIn("C-x i で質問".encode(), s.step(SWITCH))
+        self.assertNotIn("/v1/chat/completions", self.server.paths)
+        s.finish()
 
     def test_dictionary_sources_and_privacy(self):
         self.server.wiki_release.clear()
@@ -326,7 +370,10 @@ class QuestionIntegration(unittest.TestCase):
         self.assertEqual(req["messages"][-1], dict(role="user", content="> 選んだところ\n> 二行目\n\n一文で\n教えて"))
         for private in ("outside", "other text", "unrelated-name", "local-test-only"):
             self.assertNotIn(private, json.dumps(req))
-        self.assertIn(b"outside", s.step(SWITCH))
+        background = s.step(SWITCH)
+        self.assertIn(b"outside", background)
+        self.assertIn(b"oMLX older", background)
+        self.assertIn("通信中".encode(), background)
         self.assertIn(b"edited", s.step("edited"))
         self.server.release.set()
         s.read("C-x q 質問画面".encode())
@@ -364,6 +411,7 @@ class QuestionIntegration(unittest.TestCase):
 
     def test_unauthorized(self):
         s = self.open(key="bad")
+        self.assertIn("oMLX 未接続".encode(), s.initial)
         data = s.read("認証に失敗".encode())
         self.assertNotIn(b"not authorized", data)
         self.assertEqual(self.server.paths, ["/v1/models/status"])

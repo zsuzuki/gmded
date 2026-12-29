@@ -13,7 +13,7 @@ static void usage() {
         "C-x i 編集・選択範囲か現在行を引用して oMLX に質問   C-x I 挿入\n"
         "C-x T 翻訳（← → 訳先、Enter 翻訳、C-x i 置き換え）   C-x q 質問・翻訳画面\n"
         "C-x d 辞書（← → で macOS / Wikipedia / oMLX）  C-x e 書き出し\n"
-        "C-x C-s 保存   C-x C-c 終了   C-s 検索   C-_ 元に戻す   C-x C-h / C-x ? / F1 ヘルプ");
+        "C-x C-f 開く (Tab 補完)   C-x C-s 保存   C-x C-c 終了   C-s 検索   C-_ 元に戻す   C-x C-h / C-x ? / F1 ヘルプ");
 }
 
 int main(int argc, char** argv) try {
@@ -30,11 +30,13 @@ int main(int argc, char** argv) try {
         editor.resize(w, h);
     };
     resize();
+    auto& model = editor.ui.model;
+    model.advance(false);
     terminal.send(editor.draw());
     for (;;) {
         auto& dictionary = editor.ui.dictionary;
-        auto event = terminal.wait(editor.requesting() || editor.ui.exporting.job ||
-                                   (dictionary && dictionary->running()));
+        bool busy = editor.requesting() || editor.ui.exporting.job || (dictionary && dictionary->running());
+        auto event = terminal.wait(busy ? std::chrono::milliseconds(30) : model.delay());
         if (event == Terminal::Exit) return editor.doc.dirty() ? 1 : 0;
         if (event == Terminal::Input) {
             char buf[16384];
@@ -57,6 +59,7 @@ int main(int argc, char** argv) try {
             resize();
         }
         bool changed = editor.advanceQuestion();
+        if (model.advance(editor.ui.question != nullptr)) changed = true;
         if (dictionary && dictionary->advance(editor.doc)) changed = true;
         if (editor.advanceExport()) changed = true;
         if (event == Terminal::Tick && !changed) continue;

@@ -7,12 +7,13 @@
 
 namespace gmd {
 class Editor {
-    enum class Mode { Edit, Prefix, Search, SaveAs, ExportPath, OverwriteExport, Quit };
+    enum class Mode { Edit, Prefix, Search, Open, ConfirmOpen, SaveAs, ExportPath, OverwriteExport, Quit };
     Mode mode = Mode::Edit;
     File file;
     std::optional<File> output;
     KillBuffer killBuffer;
     std::string savedQuery;
+    std::string openAfterSave;
     bool appendKill = false, quitAfterSave = false;
     int desiredX = -1;
     Pos searchOrigin;
@@ -30,6 +31,7 @@ class Editor {
     void prefix(int code);
     void prompt(const Key&);
     void search(bool repeat);
+    void openFile(bool confirmed = false);
     void save(bool as, bool quit);
     void writeFile();
     void exportKey(int code);

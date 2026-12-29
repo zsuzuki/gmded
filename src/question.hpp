@@ -1,10 +1,22 @@
 #pragma once
 
 #include "document.hpp"
+#include "http.hpp"
 #include "terminal.hpp"
+#include <chrono>
 #include <memory>
 
 namespace gmd {
+// Refresh the default only when there is no question with its own selection.
+class ModelStatus {
+    std::unique_ptr<HttpRequest> request;
+    std::chrono::steady_clock::time_point next{};
+public:
+    std::string label;
+    bool advance(bool hasQuestion);
+    std::chrono::milliseconds delay() const;
+};
+
 // One read-only quotation and a separate draft. Never edit the source Document here.
 class Question {
     struct Transfer;

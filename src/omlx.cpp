@@ -1,5 +1,4 @@
 #include "question.hpp"
-#include "http.hpp"
 #include "json.hpp"
 
 #include <algorithm>
@@ -70,8 +69,6 @@ std::vector<string> loadedModels(const string& response, bool translate) {
         auto* last = field(m, "last_access");
         ranked.emplace_back(last ? json_object_get_double(last) : 0, std::move(id));
     }
-    if (ranked.empty() && translate) throw Error("oMLX で PLaMo 3 Translate をロードしてください");
-    if (ranked.empty()) throw Error("oMLX にロード済みのチャットモデルがありません");
     std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
         return a.first > b.first;
     });
@@ -125,6 +122,55 @@ string httpError(long status) {
     if (status == 413) return "引用または質問が長すぎます";
     return "oMLX のリクエストに失敗しました (HTTP " + std::to_string(status) + ")";
 }
+
+void startRequest(HttpRequest& http, const Question* chat = nullptr) {
+    Config cfg;
+    string url = "http://127.0.0.1:" + std::to_string(cfg.port) +
+                 (chat ? "/v1/chat/completions" : "/v1/models/status");
+    if (!cfg.key.empty()) http.header("Authorization: Bearer " + cfg.key);
+    if (chat) {
+        http.header("Content-Type: application/json");
+        http.header("Accept: text/event-stream");
+        http.header("Expect:");
+    }
+    http.start(url, chat ? 180 : 6, chat ? payload(*chat) : string{});
+}
+}
+
+std::chrono::milliseconds ModelStatus::delay() const {
+    using namespace std::chrono;
+    if (request) return milliseconds(30);
+    if (next == steady_clock::time_point::max()) return milliseconds::max();
+    return std::max(milliseconds::zero(), ceil<milliseconds>(next - steady_clock::now()));
+}
+
+bool ModelStatus::advance(bool hasQuestion) {
+    using namespace std::chrono;
+    if (hasQuestion) {
+        request.reset();
+        next = steady_clock::time_point::max();
+        return false;
+    }
+    if (next == steady_clock::time_point::max()) next = {};
+    if (steady_clock::now() < next) return false;
+    string value;
+    try {
+        if (!request) {
+            request = std::make_unique<HttpRequest>("oMLX", 16 * 1024 * 1024);
+            startRequest(*request);
+        }
+        if (!request->poll()) return false;
+        if (request->status >= 300) throw Error(httpError(request->status));
+        auto models = loadedModels(request->incoming, false);
+        value = models.empty() ? "未ロード" : models.front();
+    } catch (const std::exception&) {
+        value = "未接続";
+    }
+    request.reset();
+    next = steady_clock::now() + seconds(10);
+    if (value == label) return false;
+    label = std::move(value);
+    return true;
 }
 
 struct Question::Transfer {
@@ -132,17 +178,7 @@ struct Question::Transfer {
     bool truncated = false, finished = false;
 
     explicit Transfer(const Question& q) {
-        Config cfg;
-        bool models = q.stage == Stage::Models;
-        string url = "http://127.0.0.1:" + std::to_string(cfg.port) +
-                     (models ? "/v1/models/status" : "/v1/chat/completions");
-        if (!cfg.key.empty()) http.header("Authorization: Bearer " + cfg.key);
-        if (!models) {
-            http.header("Content-Type: application/json");
-            http.header("Accept: text/event-stream");
-            http.header("Expect:");
-        }
-        http.start(url, models ? 6 : 180, models ? string{} : payload(q));
+        startRequest(http, q.stage == Stage::Models ? nullptr : &q);
     }
 
     void chunk(SV data, string& answer) {
@@ -194,6 +230,8 @@ struct Question::Transfer {
         if (q.stage == Stage::Models) {
             if (running) return false;
             q.models = loadedModels(http.incoming, q.translating());
+            if (q.models.empty()) throw Error(q.translating() ? "oMLX で PLaMo 3 Translate をロードしてください"
+                                                              : "oMLX にロード済みのチャットモデルがありません");
             q.selected = 0;
         } else {
             readStream(q.answer, !running);

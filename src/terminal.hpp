@@ -1,6 +1,7 @@
 #pragma once
 
 #include "text.hpp"
+#include <chrono>
 #include <termios.h>
 #include <utility>
 
@@ -39,7 +40,7 @@ public:
     Terminal(const Terminal&) = delete;
     Terminal& operator=(const Terminal&) = delete;
     enum Event { Input, Resize, Suspend, Exit, Tick };
-    Event wait(bool requesting = false);
+    Event wait(std::chrono::milliseconds timeout);
     void suspend();
     std::pair<int,int> size() const;
     void send(SV data);

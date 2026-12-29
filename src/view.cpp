@@ -8,6 +8,15 @@ namespace gmd {
 using std::string;
 using std::to_string;
 
+void View::resetDocument() {
+    markdown = {};
+    top = bottom = {};
+    center = false;
+    displayed.clear();
+    followCursor();
+    invalidate();
+}
+
 void View::resize(Document& doc, int columns, int height) {
     cols = std::max(1, columns);
     rows = std::max(2, height);
@@ -215,24 +224,48 @@ string View::footer(const Document& d, const UI& ui) {
         if (width(pos) > right) pos = width(count) <= right ? count : "";
         auto file = ui.filename.empty() ? "無題" : ui.filename.substr(ui.filename.find_last_of('/') + 1);
         int available = cols - width(bar.text) - width(pos);
-        int room = std::max(1, available - (available >= 33 ? 20 : 0));
+        int reserved = available >= 33 ? std::max(20, available / 2) : 0;
+        int room = std::max(1, available - reserved);
         if (width(file) > room) file = clip(file, room - 1) + "…";
         bar.add(file, Bright | Bold);
         int gap = cols - width(bar.text) - width(pos);
         string hints;
         if (ui.exporting.job) hints = "書き出し中  C-g 中止";
-        else if (ui.question) hints = ui.question->running() ? "oMLX 通信中   C-x q" :
+        else if (ui.question) hints = ui.question->running() ? "通信中   C-x q" :
                                       ui.question->translating() ? "C-x q 翻訳画面" : "C-x q 質問画面";
         else if (d.mark) hints = *d.mark == d.cursor ? "マーク設定中" : "C-x i 編集・質問   C-x T 翻訳   C-x d 辞書";
         else if (auto suggestion = InsertMenu::suggestion(d); !suggestion.empty()) hints = suggestion;
-        else if (gap >= 49) hints = "C-x C-s 保存  C-x C-c 終了  C-x C-h / F1 ヘルプ";
-        else if (gap >= 44) hints = "C-x C-s 保存  C-x C-c 終了  C-x C-h ヘルプ";
-        else if (gap >= 30) hints = "C-x C-s 保存  C-x C-h ヘルプ";
-        else if (gap >= 16) hints = "C-x C-h ヘルプ";
-        else if (gap >= 14) hints = "C-x ? ヘルプ";
-        if (!hints.empty() && width(hints) + 2 <= gap) {
-            bar.add(string((gap - width(hints)) / 2, ' '));
-            bar.add(hints, Muted);
+        SV name = ui.model.label;
+        if (ui.question) {
+            const auto& q = *ui.question;
+            if (!q.models.empty()) name = q.models[q.selected];
+            else name = q.running() ? "確認中" : "取得失敗";
+        }
+        // Keep contextual controls and the cursor position readable on small terminals.
+        constexpr int minModel = 12, padding = 4, spacing = 3;
+        if (ui.question && !ui.exporting.job && width(hints) + spacing + minModel + padding > gap)
+            hints = ui.question->running() ? "通信中" : "C-x q";
+        if (width(hints) + 2 > gap) hints.clear();
+        int space = gap - padding - (hints.empty() ? 0 : width(hints) + spacing);
+        string model;
+        if (!name.empty() && space >= minModel) {
+            model = "oMLX ";
+            int limit = space - width(model);
+            model += width(name) > limit ? clip(name, limit - 1) + "…" : clip(name, limit);
+        }
+        if (hints.empty()) {
+            int free = gap - (model.empty() ? 0 : width(model) + spacing + 2);
+            if (free >= 49) hints = "C-x C-s 保存  C-x C-c 終了  C-x C-h / F1 ヘルプ";
+            else if (free >= 44) hints = "C-x C-s 保存  C-x C-c 終了  C-x C-h ヘルプ";
+            else if (free >= 30) hints = "C-x C-s 保存  C-x C-h ヘルプ";
+            else if (free >= 16) hints = "C-x C-h ヘルプ";
+            else if (free >= 14) hints = "C-x ? ヘルプ";
+        }
+        if (!model.empty() || !hints.empty()) {
+            int between = !model.empty() && !hints.empty() ? spacing : 0;
+            bar.add(string((gap - width(model) - width(hints) - between) / 2, ' '));
+            if (!model.empty()) bar.add(model, Teal);
+            if (!hints.empty()) bar.add(string(between, ' ') + hints, Muted);
         }
         bar.add(string(std::max(0, cols - width(bar.text) - width(pos)), ' '));
         bar.add(pos, Muted);
@@ -331,10 +364,10 @@ void View::dictionaryPopup(std::vector<string>& screen, DictionaryLookup& lookup
 }
 
 void View::popup(std::vector<string>& screen, SV heading, const std::vector<string>& items,
-                 int index, int x, int firstY, int height) const {
+                 int index, int x, int firstY, int height, int maxWidth) const {
     int capacity = std::max(1, height - 1);
     int first = std::clamp(index - capacity / 2, 0, static_cast<int>(items.size()) - capacity);
-    int w = std::min(cols, 32);
+    int w = std::min(cols, maxWidth);
     x = std::min(x, cols - w);
     auto place = [&](int y, SV value, int ink, bool selected, bool title) {
         Rich r;
@@ -354,6 +387,7 @@ static constexpr std::pair<SV, SV> entries[] = {
         {"gmded", "カーソル行を原文で編集。移動すると整形表示に戻ります。"},
         {"C- / M-", "Control / Option（Alt 設定時）または Esc の後に次のキー"},
         {"C-x C-h / C-x ? / F1", "ヘルプの開閉。Control を押したまま x、h"},
+        {"C-x C-f", "ファイルを開く。Tab で補完、Shift-Tab で前の候補、Enter で決定"},
         {"C-x C-s / C-x C-w", "保存 / 別名で新規保存"},
         {"C-x e", "HTML / DOCX / PDF / Marp（PDF・PPTX）。← → で言語を変更"},
         {"C-x e d / C-x e m", "Word（DOCX）を Windows 向け / Mac 向けに書き出す"},
@@ -426,6 +460,18 @@ string View::draw(const Document& d, const UI& ui) {
         }
     }
     screen.back() = footer(d, ui);
+    if (!ui.prompt.empty() && !ui.completion.items.empty()) {
+        const auto& choices = ui.completion;
+        int count = static_cast<int>(choices.items.size());
+        int height = std::min({rows - 1, count + 1, 9});
+        string title = "候補 " + to_string(count) + " 件   Tab / Shift-Tab / ↑↓ 選択   Enter 決定";
+        popup(screen, title, choices.items, choices.selected, 0, rows - 1 - height, height, cols);
+    } else if (!ui.prompt.empty() && !ui.message.empty()) {
+        Rich notice;
+        notice.background = Panel;
+        notice.add(clip(" " + ui.message, cols), Gold);
+        overlay(screen[rows - 2], 0, cols, notice);
+    }
     auto move = [](int x, int y) { return "\033[" + to_string(y + 1) + ";" + to_string(x + 1) + "H"; };
     string out = "\033[?2026h";
     if (previous.empty()) out += "\033[0m\033[2J";

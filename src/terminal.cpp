@@ -191,13 +191,13 @@ void Terminal::suspend() {
     enter();
 }
 
-Terminal::Event Terminal::wait(bool requesting) {
+Terminal::Event Terminal::wait(std::chrono::milliseconds timeout) {
     struct kevent e;
-    // Poll only during network requests and browser exports.
-    const timespec interval{0, 30000000};
+    const bool idle = timeout == std::chrono::milliseconds::max();
+    const timespec interval{timeout.count() / 1000, (timeout.count() % 1000) * 1000000};
     int count;
     do {
-        count = kevent(queue, nullptr, 0, &e, 1, requesting ? &interval : nullptr);
+        count = kevent(queue, nullptr, 0, &e, 1, idle ? nullptr : &interval);
     } while (count < 0 && errno == EINTR);
     if (count < 0) fail("kevent");
     if (!count) return Tick;

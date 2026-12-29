@@ -5,6 +5,8 @@
 #include <stdexcept>
 
 namespace gmd {
+static constexpr SV openPrompt = "開く (Tab 補完)";
+
 Editor::Editor(std::string name) : file(std::move(name)), doc(file.read()) {
     ui.filename = file.name;
 }
@@ -30,6 +32,7 @@ void Editor::cancel() {
         ui.message = "書き出しを中止しました";
         return;
     }
+    ui.completion = {};
     if (ui.exporting.active || mode == Mode::ExportPath || mode == Mode::OverwriteExport) {
         ui.exporting.active = false;
         mode = Mode::Edit;
@@ -41,13 +44,15 @@ void Editor::cancel() {
         return;
     }
     if (mode == Mode::Search) doc.cursor = searchOrigin;
+    bool opening = mode == Mode::Open || mode == Mode::ConfirmOpen || !openAfterSave.empty();
+    openAfterSave.clear();
     mode = Mode::Edit;
     ui.input.clear();
     ui.inputByte = 0;
     ui.prompt.clear();
     ui.message.clear();
     ui.match.reset();
-    if (!ui.help) doc.mark.reset();
+    if (!ui.help && !opening) doc.mark.reset();
     ui.help = false;
     quitAfterSave = false;
 }
@@ -57,6 +62,39 @@ void Editor::cut(Pos a, Pos b, bool append) {
     if (!append) killBuffer = {};
     killBuffer.text += doc.slice(a, b);
     editBody(a, b, "");
+}
+
+void Editor::openFile(bool confirmed) {
+    mode = Mode::Open;
+    ui.prompt = openPrompt;
+    ui.message.clear();
+    if (ui.input.empty()) { cancel(); return; }
+    ui.inputByte = ui.input.size();
+    try {
+        File candidate(ui.input);
+        if (!candidate.exists()) throw std::runtime_error("ファイルが見つかりません");
+        if (doc.dirty() && !confirmed) {
+            mode = Mode::ConfirmOpen;
+            ui.prompt.clear();
+            ui.message = "変更を保存して開きますか？  y 保存  /  n 破棄  /  C-g 戻る";
+            return;
+        }
+        // Validate the new text before releasing the current document and its undo history.
+        Document next(candidate.read());
+        next.wrap = doc.wrap;
+        file = std::move(candidate);
+        doc = std::move(next);
+        ui.filename = file.name;
+        ui.question.reset();
+        ui.match.reset();
+        ui.prompt.clear();
+        ui.input.clear();
+        ui.inputByte = 0;
+        mode = Mode::Edit;
+        view.resetDocument();
+    } catch (const std::exception& e) {
+        ui.message = e.what();
+    }
 }
 
 void Editor::save(bool as, bool quit) {
@@ -85,7 +123,12 @@ void Editor::writeFile() {
         ui.filename = file.name;
         ui.message = "保存しました  " + file.name;
         exiting = quitAfterSave;
+        if (!openAfterSave.empty()) {
+            ui.input = std::exchange(openAfterSave, {});
+            openFile(true);
+        }
     } catch (const std::exception& e) {
+        openAfterSave.clear();
         ui.message = e.what();
     }
     quitAfterSave = false;
@@ -106,6 +149,13 @@ void Editor::toggleTask() {
 void Editor::prefix(int code) {
     mode = Mode::Edit;
     switch (code) {
+    case ctrl('f'):
+        if (ui.exporting.job) { ui.message = "書き出し中です。C-g で中止できます"; break; }
+        mode = Mode::Open;
+        ui.prompt = openPrompt;
+        ui.input.clear();
+        ui.inputByte = 0;
+        break;
     case ctrl('s'): save(false, false); break;
     case ctrl('w'): save(true, false); break;
     case ctrl('c'):
@@ -181,8 +231,31 @@ void Editor::search(bool repeat) {
 }
 
 void Editor::prompt(const Key& k) {
+    bool choosing = !ui.completion.items.empty();
+    bool backwards = k.code == BackTab || (choosing && (k.code == Up || k.code == ctrl('p')));
+    bool forwards = k.code == '\t' || (choosing && (k.code == Down || k.code == ctrl('n')));
+    if (mode != Mode::Search && (forwards || backwards)) {
+        try {
+            ui.completion.complete(ui.input, ui.inputByte, backwards);
+        } catch (const std::exception& e) {
+            ui.completion = {};
+            ui.message = e.what();
+        }
+        return;
+    }
+    ui.completion = {};
     if (k.code == '\r' || k.code == '\n') {
-        if (mode == Mode::SaveAs) writeFile();
+        // Accept a directory without ending the path prompt or writing anything.
+        if (mode != Mode::Search && !ui.input.empty()) {
+            if (ui.input == "~") ui.input += '/';
+            if (isDirectory(ui.input)) {
+                if (!ui.input.ends_with('/')) ui.input += '/';
+                ui.inputByte = ui.input.size();
+                return;
+            }
+        }
+        if (mode == Mode::Open) openFile();
+        else if (mode == Mode::SaveAs) writeFile();
         else if (mode == Mode::ExportPath) writeExport();
         else {
             if (!ui.input.empty()) savedQuery = ui.input;
@@ -284,6 +357,15 @@ void Editor::key(const Key& k) {
         ui.helpOffset = std::clamp(ui.helpOffset, 0, view.maxHelpOffset());
         return;
     }
+    if (mode == Mode::ConfirmOpen) {
+        if (c == 'y' || c == 'Y') {
+            openAfterSave = std::move(ui.input);
+            ui.message.clear();
+            mode = Mode::Edit;
+            save(false, false);
+        } else if (c == 'n' || c == 'N') openFile(true);
+        return;
+    }
     if (mode == Mode::Quit) {
         if (c == 'y' || c == 'Y') { mode = Mode::Edit; ui.message.clear(); save(false, true); }
         else if (c == 'n' || c == 'N') exiting = true;
@@ -291,7 +373,10 @@ void Editor::key(const Key& k) {
     }
     ui.message.clear();
     if (mode == Mode::Prefix) { prefix(c); return; }
-    if (mode == Mode::Search || mode == Mode::SaveAs || mode == Mode::ExportPath) { prompt(k); return; }
+    if (mode == Mode::Open || mode == Mode::Search || mode == Mode::SaveAs || mode == Mode::ExportPath) {
+        prompt(k);
+        return;
+    }
     auto& p = doc.cursor;
     auto [a, b] = doc.region();
     auto insert = [&](std::string text, bool typing = false) {
@@ -302,7 +387,7 @@ void Editor::key(const Key& k) {
     case Help: ui.help = true; ui.helpOffset = 0; break;
     case ctrl('x'):
         mode = Mode::Prefix;
-        ui.message = "C-x  i 編集・質問  T 翻訳  d 辞書  C-h / ? ヘルプ  e 書き出し  I 挿入  q 再表示  C-s 保存  C-w 別名保存  C-c 終了";
+        ui.message = "C-x  C-f 開く  i 編集・質問  T 翻訳  d 辞書  C-h / ? ヘルプ  e 書き出し  I 挿入  q 再表示  C-s 保存  C-w 別名保存  C-c 終了";
         break;
     case ctrl('a'): case Home: p = start; break;
     case ctrl('e'): case End: p = end; break;
