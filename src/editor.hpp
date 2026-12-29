@@ -42,7 +42,8 @@ class Editor {
     bool continueList();
     bool indentList(bool deeper);
     void context(bool insertOnly);
-    void openQuestion(bool translate);
+    enum class Request { Ask, Translate, Edit };
+    void openQuestion(Request);
     void questionKey(const Key&);
     void applyAnswer();
 public:

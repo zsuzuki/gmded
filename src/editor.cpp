@@ -170,7 +170,8 @@ void Editor::prefix(int code) {
     case 'h': doc.mark = doc.end(); doc.cursor = {}; break;
     case ' ': doc.mark = doc.cursor; ui.message = "マークを設定しました"; break;
     case 't': toggleTask(); break;
-    case 'T': openQuestion(true); break;
+    case 'T': openQuestion(Request::Translate); break;
+    case 'a': openQuestion(Request::Edit); break;
     case 'i': case 'I': context(code == 'I'); break;
     case 'd':
         ui.dictionary = lookupDictionary(doc);
@@ -183,7 +184,7 @@ void Editor::prefix(int code) {
         break;
     case 'q':
         if (ui.question) ui.question->visible = true;
-        else ui.message = "C-x i で質問、C-x T で翻訳できます";
+        else ui.message = "C-x i で質問、C-x a でAI編集、C-x T で翻訳できます";
         break;
     case ctrl('h'): case '?': ui.help = true; ui.helpOffset = 0; break;
     default: ui.message = "未定義のキーです。C-x C-h または F1 でヘルプ"; break;
@@ -387,7 +388,7 @@ void Editor::key(const Key& k) {
     case Help: ui.help = true; ui.helpOffset = 0; break;
     case ctrl('x'):
         mode = Mode::Prefix;
-        ui.message = "C-x  C-f 開く  i 編集・質問  T 翻訳  d 辞書  C-h / ? ヘルプ  e 書き出し  I 挿入  q 再表示  C-s 保存  C-w 別名保存  C-c 終了";
+        ui.message = "C-x  C-f 開く  a AI編集  i 編集・質問  T 翻訳  d 辞書  C-h / ? ヘルプ  e 書き出し  I 挿入  q 再表示  C-s 保存  C-w 別名保存  C-c 終了";
         break;
     case ctrl('a'): case Home: p = start; break;
     case ctrl('e'): case End: p = end; break;

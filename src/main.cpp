@@ -11,7 +11,8 @@ static void usage() {
         "gmded [--] [file.md]\n"
         "Ghostty 用 Markdown エディタ。ファイルを省略すると新規バッファを開きます。\n"
         "C-x i 編集・選択範囲か現在行を引用して oMLX に質問   C-x I 挿入\n"
-        "C-x T 翻訳（← → 訳先、Enter 翻訳、C-x i 置き換え）   C-x q 質問・翻訳画面\n"
+        "C-x a AI編集（選択範囲・現在行・表・Marp ヘッダ）   Enter 適用   C-g 取消\n"
+        "C-x T 翻訳（← → 訳先、Enter 翻訳、C-x i 置き換え）   C-x q 質問・翻訳・AI編集画面\n"
         "C-x d 辞書（← → で macOS / Wikipedia / oMLX）  C-x e 書き出し\n"
         "C-x C-f 開く (Tab 補完)   C-x C-s 保存   C-x C-c 終了   C-s 検索   C-_ 元に戻す   C-x C-h / C-x ? / F1 ヘルプ");
 }

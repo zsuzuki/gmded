@@ -13,21 +13,27 @@ void Editor::context(bool insertOnly) {
         ui.message = ui.insert.openContext(doc, killBuffer);
         return;
     }
-    openQuestion(false);
+    openQuestion(Request::Ask);
 }
 
-void Editor::openQuestion(bool translate) {
+void Editor::openQuestion(Request kind) {
     if (requesting()) {
         ui.message = "oMLX に問い合わせ中です。C-x q で表示できます";
         return;
     }
     auto [a,b] = doc.region();
-    if (a == b) {
+    std::optional<AIEdit> edit;
+    if (kind == Request::Edit) {
+        edit.emplace(doc);
+        a = edit->start;
+        b = edit->end;
+    } else if (a == b) {
         a = {doc.cursor.line, 0};
         b = {a.line, doc[a.line].text.size()};
     }
     auto q = std::make_unique<Question>(doc, a, b);
-    if (translate) {
+    q->edit = std::move(edit);
+    if (kind == Request::Translate) {
         if (q->quote.find_first_not_of(" \r\n\t") == SV::npos) {
             ui.message = "翻訳する文章を選択するか、本文のある行に移動してください";
             return;
@@ -47,6 +53,16 @@ bool Editor::advanceQuestion() {
     if (!requesting()) return false;
     auto& q = *ui.question;
     bool changed = q.advance();
+    if (q.edit && q.stage == Question::Stage::Answer) {
+        try {
+            q.edit->finish(doc, q);
+        } catch (const std::exception& e) {
+            q.notice = e.what();
+            q.stage = Question::Stage::Failed;
+        }
+        q.answer.clear();
+        return true;
+    }
     return changed && (q.visible || !q.running());
 }
 
@@ -54,6 +70,19 @@ void Editor::questionKey(const Key& k) {
     auto& q = *ui.question;
     int c = k.code;
     using Apply = Question::Apply;
+    if (q.edit && q.stage == Question::Stage::Answer && !q.prefix && c == '\r') {
+        auto& p = q.edit->preview;
+        if (doc.revision() != q.edit->revision) {
+            q.notice = "本文が変更されました。C-g で閉じてやり直してください";
+            q.stage = Question::Stage::Failed;
+            return;
+        }
+        doc.edit(p.start, p.end, std::move(p.after), false, p.start);
+        ui.question.reset();
+        view.recenter();
+        ui.message = "AI編集を適用しました。C-x u で元に戻す";
+        return;
+    }
     if (q.apply != Apply::None) {
         if (c == '\r' || c == '\n') applyAnswer();
         else if (c == Up || c == Down || c == ctrl('p') || c == ctrl('n') || c == '\t' || c == BackTab)
@@ -65,7 +94,7 @@ void Editor::questionKey(const Key& k) {
         if (c == 'q') {
             q.visible = false;
             doc.mark.reset();
-        } else if (c == 'i' && q.stage == Question::Stage::Answer) {
+        } else if (c == 'i' && !q.edit && q.stage == Question::Stage::Answer) {
             if (q.answer.find_first_not_of(" \t\r\n") == SV::npos) q.notice = "反映できる回答がありません";
             else if (q.translating()) {
                 q.apply = Apply::Replace;
@@ -76,7 +105,7 @@ void Editor::questionKey(const Key& k) {
         return;
     }
     if (c == ctrl('x')) { q.draft.stopTyping(); q.prefix = true; return; }
-    if (c == meta('w') && !q.answer.empty()) {
+    if (c == meta('w') && !q.edit && !q.answer.empty()) {
         killBuffer = {doc.normalize(q.answer)};
         q.notice = q.translating() ? "訳文をコピーしました" : "回答をコピーしました";
         return;
@@ -117,7 +146,7 @@ void Editor::applyAnswer() {
 
 void Question::submit() {
     if (!translating() && draft.contents().find_first_not_of(" \r\n\t") == SV::npos) {
-        notice = "質問を入力してください";
+        notice = edit ? "編集指示を入力してください" : "質問を入力してください";
         return;
     }
     if (stage == Stage::Models) { submitAfterLoad = true; return; }
@@ -129,6 +158,12 @@ void Question::submit() {
 }
 
 SV Question::controls() const {
+    if (edit) {
+        if (prefix) return "C-x   q 本文へ   C-g 閉じる";
+        if (stage == Stage::Answer) return "Enter 適用   r 指示を修正   ↑ ↓ 移動   C-x q 本文へ   C-g 取消";
+        if (stage == Stage::Streaming) return "AI編集中   C-x q 本文へ   C-g 中止";
+        if (composing() && !submitAfterLoad) return "Enter 編集案を作成   Tab モデル   C-j 改行   C-x q 本文へ   C-g 取消";
+    }
     if (apply != Apply::None) return "↑ ↓ / C-p C-n 選択   Enter 確定   C-g 戻る";
     if (translating() && stage == Stage::Answer) {
         if (prefix) return "C-x   i 訳文で置き換え   q 本文へ   C-g 閉じる";
@@ -148,6 +183,12 @@ SV Question::controls() const {
 void Question::key(const Key& k, SV yank) {
     int c = k.code;
     if (submitAfterLoad) return;
+    if (edit && !running() && (c == ctrl('r') || (!composing() && (c == 'r' || c == '\r')))) {
+        edit->step = AIEdit::Step::Plan;
+        edit->language.clear();
+        edit->preview = {};
+        answer.clear();
+    }
     if (c == ctrl('r') && !running()) {
         models.clear();
         if (translating()) answer.clear();

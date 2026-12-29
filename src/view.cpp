@@ -232,13 +232,14 @@ string View::footer(const Document& d, const UI& ui) {
         string hints;
         if (ui.exporting.job) hints = "書き出し中  C-g 中止";
         else if (ui.question) hints = ui.question->running() ? "通信中   C-x q" :
+                                      ui.question->edit ? "C-x q AI編集" :
                                       ui.question->translating() ? "C-x q 翻訳画面" : "C-x q 質問画面";
         else if (d.mark) hints = *d.mark == d.cursor ? "マーク設定中" : "C-x i 編集・質問   C-x T 翻訳   C-x d 辞書";
         else if (auto suggestion = InsertMenu::suggestion(d); !suggestion.empty()) hints = suggestion;
         SV name = ui.model.label;
         if (ui.question) {
             const auto& q = *ui.question;
-            if (!q.models.empty()) name = q.models[q.selected];
+            if (!q.models.empty()) name = q.model();
             else name = q.running() ? "確認中" : "取得失敗";
         }
         // Keep contextual controls and the cursor position readable on small terminals.
@@ -388,6 +389,7 @@ static constexpr std::pair<SV, SV> entries[] = {
         {"C- / M-", "Control / Option（Alt 設定時）または Esc の後に次のキー"},
         {"C-x C-h / C-x ? / F1", "ヘルプの開閉。Control を押したまま x、h"},
         {"C-x C-f", "ファイルを開く。Tab で補完、Shift-Tab で前の候補、Enter で決定"},
+        {"C-x a", "AI編集。選択範囲・現在行・表の編集や Marp 対応を指示し、確認して適用"},
         {"C-x C-s / C-x C-w", "保存 / 別名で新規保存"},
         {"C-x e", "HTML / DOCX / PDF / Marp（PDF・PPTX）。← → で言語を変更"},
         {"C-x e d / C-x e m", "Word（DOCX）を Windows 向け / Mac 向けに書き出す"},
@@ -397,7 +399,7 @@ static constexpr std::pair<SV, SV> entries[] = {
         {"回答画面で C-x i", "引用の下に回答を挿入 / 引用部分を回答で置き換え"},
         {"C-x I (Shift+i)", "本文の次の行に表・コードブロックを挿入"},
         {"C-x T (Shift+t)", "選択範囲か現在行を翻訳。← → で訳先、Enter で翻訳、C-x i で置き換え"},
-        {"C-x q", "質問・翻訳画面と本文を切り替え。C-g で閉じる"},
+        {"C-x q", "質問・翻訳・AI編集画面と本文を切り替え。C-g で閉じる"},
         {"クリック / ドラッグ", "カーソル移動 / 範囲選択。ホイールでスクロール"},
         {"M-@ / ダブルクリック", "カーソル位置の単語を選択。日本語も macOS の単語判定を使用"},
         {"トリプルクリック", "原文1行を選択。Shift + ドラッグは Ghostty の選択"},

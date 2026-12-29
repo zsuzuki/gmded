@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from pty_test import Session, OPEN, QUIT, SAVE
 
 ASK = b"\x18i"
+EDIT = b"\x18a"
 SWITCH = b"\x18q"
 TRANSLATE = b"\x18T"
 PLAMO = "pfnet/PLaMo-3-Translate-31b-MLX-4bit"
@@ -54,6 +55,7 @@ class LocalOMLX(BaseHTTPRequestHandler):
         self.server.paths.append(self.path)
         body = self.rfile.read(int(self.headers["Content-Length"]))
         self.server.posted = json.loads(body)
+        self.server.posts.append(self.server.posted)
         if self.server.mode == "redirect":
             self.send_response(307)
             self.send_header("Location", "/must-not-follow")
@@ -62,7 +64,10 @@ class LocalOMLX(BaseHTTPRequestHandler):
         if self.server.mode == "length":
             return self.reply({"choices": [{"message": {"content": "途中"}, "finish_reason": "length"}]})
         if self.server.mode == "json":
-            return self.reply({"choices": [{"message": {"content": self.server.answer}}]})
+            answer = self.server.answers.pop(0) if self.server.answers else self.server.answer
+            if isinstance(answer, dict):
+                return self.reply({"choices": [answer]})
+            return self.reply({"choices": [{"message": {"content": answer}}]})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -89,6 +94,7 @@ class QuestionIntegration(unittest.TestCase):
         server = ThreadingHTTPServer(("127.0.0.1", 0), LocalOMLX)
         self.server = server
         server.paths, server.models, server.mode = [], MODELS, "stream"
+        server.posts, server.answers = [], []
         server.answer = "短い返答"
         server.release = threading.Event()
         server.wiki_started = threading.Event()
@@ -125,6 +131,118 @@ class QuestionIntegration(unittest.TestCase):
         s = self.session(key)
         s.send(before_ask + ASK)
         return s
+
+    def edit(self, instruction, *answers, position=b""):
+        self.server.mode = "json"
+        self.server.answers = list(answers)
+        s = self.session()
+        s.send(position + EDIT)
+        s.read(b"recent")
+        s.send(instruction + "\r")
+        return s
+
+    def test_edit_rewrite_preview_scope_apply_undo(self):
+        s = self.edit("箇条書きにして", '{"action":"rewrite"}', "- 一つ\n- 二つ\n",
+                      position=b"\x0e\x18 \x0e\x0e")
+        frame = s.read("Enter 適用".encode())
+        self.assertIn("変更前".encode(), frame)
+        self.assertIn("変更後".encode(), frame)
+        self.assertIn("- 二つ".encode(), frame)
+        self.assertNotIn(b'"action"', frame)
+        self.assertEqual(self.path.read_bytes(), self.source.encode())
+        plan, rewrite = self.server.posts
+        self.assertEqual(json.loads(plan["messages"][-1]["content"]), {"instruction": "箇条書きにして"})
+        self.assertEqual(json.loads(rewrite["messages"][-1]["content"]),
+                         {"source": "選んだところ\n二行目", "instruction": "箇条書きにして"})
+        self.assertNotIn("outside", json.dumps(self.server.posts))
+        s.step(b"\r" + SAVE)
+        self.assertEqual(self.path.read_bytes(), "outside\r\n- 一つ\r\n- 二つ\r\nother text".encode())
+        s.step(b"\x18u" + SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_bytes(), self.source.encode())
+
+    def test_edit_table_only_sends_header_and_swaps_locally(self):
+        source = "前\n| 名前 | 住所 | 年齢 |\n| :--- | ---: | --- |\n| Alice | A\\|B | 20 |\n後"
+        self.path.write_text(source)
+        s = self.edit("名前と住所を入れ替えて", '{"action":"swap_columns","columns":["名前","住所"]}',
+                      position=b"\x0e" * 3)
+        s.read("Enter 適用".encode())
+        self.assertEqual(len(self.server.posts), 1)
+        data = json.loads(self.server.posted["messages"][-1]["content"])
+        self.assertEqual(data, {"instruction": "名前と住所を入れ替えて", "header": "| 名前 | 住所 | 年齢 |"})
+        self.assertNotIn("Alice", json.dumps(self.server.posts))
+        s.step(b"\r" + SAVE)
+        self.assertEqual(self.path.read_text(),
+                         "前\n| 住所 | 名前 | 年齢 |\n| ---: | :--- | --- |\n| A\\|B | Alice | 20 |\n後")
+        s.finish()
+
+    def test_edit_marp_cancel_retry_and_conflict(self):
+        s = self.edit("Marp対応にして", '{"action":"marp"}', '{"action":"marp"}', position=b"\x0e")
+        self.assertIn(b"marp: true", s.read("Enter 適用".encode()))
+        self.assertIn("編集指示".encode(), s.step(b"r"))
+        s.send(b"\r")
+        s.read("Enter 適用".encode())
+        s.step(SWITCH + b"X" + SWITCH)
+        self.assertIn("本文が変更".encode(), s.step(b"\r"))
+        s.step(b"\x07" + SAVE)
+        self.assertEqual(self.path.read_bytes(), self.source.replace("選んだ", "X選んだ").encode())
+        s.finish()
+
+    def test_edit_translate_uses_plamo(self):
+        s = self.edit("英訳して", '{"action":"translate","target":"en"}', "Selected text", position=b"\x0e")
+        s.read("Enter 適用".encode())
+        req = self.server.posted
+        self.assertEqual(req["model"], PLAMO)
+        self.assertEqual(req["chat_template_kwargs"], {"target_lang": "en"})
+        self.assertEqual(req["messages"], [{"role": "user", "content": "選んだところ"}])
+        s.step(b"\x07")
+        s.finish()
+        self.assertEqual(self.path.read_bytes(), self.source.encode())
+
+    def test_edit_translate_with_only_chat_loaded(self):
+        self.server.models = MODELS[1:]
+        s = self.edit("和訳して", '{"action":"translate","target":"ja"}', "外側")
+        s.read("Enter 適用".encode())
+        req = self.server.posted
+        self.assertEqual(req["model"], "recent")
+        self.assertEqual(json.loads(req["messages"][-1]["content"])["source"], "outside")
+        self.assertNotIn("target_lang", req["chat_template_kwargs"])
+        s.step(b"\r" + SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_bytes(), self.source.replace("outside", "外側").encode())
+
+    def test_edit_large_table_sort_scroll(self):
+        header = "|名前|年齢|\n|---|---:|\n"
+        rows = [f"|person-{n}|{n}|\n" for n in range(1000, 0, -1)]
+        self.path.write_text(header + "".join(rows))
+        s = self.edit("年齢順に並べて", '{"action":"sort","column":"年齢","order":"asc"}')
+        s.read("Enter 適用".encode())
+        self.assertNotIn("person-", json.dumps(self.server.posts))
+        self.assertIn(b"|person-999|999|", s.step(b"\x1b>"))
+        s.step(b"\r" + SAVE)
+        self.assertEqual(self.path.read_text(), header + "".join(reversed(rows)))
+        s.step(b"\x18u" + SAVE)
+        s.finish()
+        self.assertEqual(self.path.read_text(), header + "".join(rows))
+
+    def test_edit_interrupted_rewrite_is_not_applicable(self):
+        partial = {"message": {"content": "途中の文章"}, "finish_reason": "content_filter"}
+        s = self.edit("短くして", '{"action":"rewrite"}', partial)
+        frame = s.read("正常に完了".encode())
+        self.assertNotIn("Enter 適用".encode(), frame)
+        s.finish(b"\x07" + QUIT)
+        self.assertEqual(self.path.read_bytes(), self.source.encode())
+
+    def test_edit_invalid_or_incomplete_response(self):
+        s = self.edit("変更", '{"action":"marp"} garbage', '{"action":"rewrite"}', "  ")
+        s.read("編集操作を読み取れません".encode())
+        s.send(b"\r\r")
+        s.read("編集結果が空".encode())
+        self.server.mode = "length"
+        s.send(b"\r\r")
+        s.read("出力上限".encode())
+        s.finish(b"\x07" + QUIT)
+        self.assertEqual(self.path.read_bytes(), self.source.encode())
 
     def test_footer_model_selection(self):
         s = self.session()

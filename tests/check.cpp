@@ -737,6 +737,79 @@ static void insertTests() {
     CHECK(adjacent.doc.contents() == "a | b\n\n| A | B |\n|---|---|");
 }
 
+static void aiEditTests() {
+    auto apply = [](SV input, SV plan, size_t row = 0) {
+        Document doc(input);
+        doc.cursor.line = row;
+        AIEdit edit(doc);
+        Question q(doc, edit.start, edit.end);
+        q.answer = plan;
+        q.stage = Question::Stage::Answer;
+        edit.finish(doc, q);
+        auto& p = edit.preview;
+        CHECK(p.before == doc.slice(p.start, p.end));
+        doc.edit(p.start, p.end, p.after, false, p.start);
+        auto output = doc.contents();
+        CHECK(doc.undo() && !doc.dirty() && doc.contents() == input);
+        return output;
+    };
+    auto reject = [&](SV input, SV plan) {
+        try { apply(input, plan); }
+        catch (const std::runtime_error&) { return; }
+        CHECK(false);
+    };
+    constexpr SV marp = R"({"action":"marp"})";
+    CHECK(apply("# 表紙\r\n内容", marp, 1) == "---\r\nmarp: true\r\n---\r\n\r\n# 表紙\r\n内容");
+    CHECK(apply("---\ntitle: 予定\ntheme: gaia\n---\n# 春", marp) ==
+          "---\nmarp: true\ntitle: 予定\ntheme: gaia\n---\n# 春");
+    CHECK(apply("---\r\nmarp: false # ok\r\nstyle: |\r\n  a { }\r\n...\r\n# 春", marp) ==
+          "---\r\nmarp: true # ok\r\nstyle: |\r\n  a { }\r\n...\r\n# 春");
+    reject("---\nmarp: true\n---\n# 春", marp);
+    reject("---\ntheme: default\n# 春", marp);
+    reject("---\nmarp: false\nmarp: true\n---", marp);
+    reject("---\n  marp: false\n  theme: gaia\n---", marp);
+    reject("---\n{marp: false, theme: gaia}\n---", marp);
+    reject("---\nmarp:false\n---", marp);
+    reject("---\nmarp: false#comment\n---", marp);
+    reject("abc", R"({"action":"unknown"})");
+
+    constexpr SV sort = R"({"action":"sort","column":"年齢","order":"asc"})";
+    constexpr SV desc = R"({"action":"sort","column":"年齢","order":"desc"})";
+    const string header = "人 | 年齢\r\n--- | ---:\n";
+    const string body = "A | 20\r\nB | 9\nC | 9\nD |   |";
+    CHECK(apply(header + body, sort, 2) == header + "B | 9\r\nC | 9\nA | 20\nD |   |");
+    CHECK(apply(header + "B | 9\nA | 20\nC | 9", desc) == header + "A | 20\nB | 9\nC | 9");
+    CHECK(apply(header + "A | z\nB | a", sort) == header + "B | a\nA | z");
+    reject(header + "A | 2 | extra", sort);
+    reject("年齢 | 年齢\n--- | ---\n9 | 3", sort);
+    reject("人 | 国\n--- | ---\nA | B", sort);
+    reject("plain", sort);
+    constexpr SV swap = R"({"action":"swap_columns","columns":["人","年齢"]})";
+    CHECK(apply(header + "A | 20", swap) == "年齢 | 人\r\n---: | ---\n20 | A");
+    CHECK(apply("人 | 年齢 | 地域\n--- | --- | ---\nA |  | 東", swap) ==
+          "年齢 | 人 | 地域\n--- | --- | ---\n| | A | 東");
+    reject(header + body, R"({"action":"swap_columns","columns":["人","人"]})");
+
+    Editor e;
+    e.resize(90, 24);
+    e.doc = Document("前\n" + header + body + "\n後");
+    e.doc.cursor = {1,0};
+    e.doc.mark = Pos{7,0};
+    keys(e, "\030a");
+    auto& q = *e.ui.question;
+    CHECK(q.edit && q.edit->table && q.quote == q.draft.normalize(header + body));
+    q.models = {"chat"};
+    q.stage = Question::Stage::Answer;
+    q.answer = sort;
+    q.edit->finish(e.doc, q);
+    for (int h : {2,3,4,5,6,7,8,12,24}) {
+        e.resize(h, h);
+        CHECK(!e.draw().empty());
+    }
+    keys(e, "\007");
+    CHECK(!e.ui.question && !e.doc.dirty() && e.doc.mark == Pos{7,0});
+}
+
 static void questionTests() {
     Editor e;
     e.resize(90, 24);
@@ -1328,6 +1401,7 @@ int main(int argc, char** argv) {
     insertTests();
     tableCommandTests();
     codeCommandTests();
+    aiEditTests();
     questionTests();
     answerEditTests();
     mouseTests();
